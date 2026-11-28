@@ -31,6 +31,12 @@ license permitting that is confirmed.
   Pin the ALSA device explicitly; do not rely on defaults.
 - The 5V rail is tight (an HDMI audio extractor was removed for power reasons).
   Suspect undervoltage in any instability: `vcgencmd get_throttled` must be `0x0`.
+- Power wiring: mains adapter → 12 V → TalentCell YB1208300-USB battery and the amplifier.
+  The battery's USB output (**5 V / 2 A max**) feeds the Pi and an LCD display, so the Pi is on
+  that output even when mains is plugged in. The Pi 4's spec is 5.1 V / 3 A.
+- **Normal power at parties is a battery**, not mains. Power-related measurements
+  and acceptance checks (boot timing, `get_throttled`, the 2-hour session) must be
+  done on battery; mains runs are the reference for comparison.
 - Network: sometimes at the edge of Wi-Fi range, sometimes standalone in AP mode.
 
 ## Why the old setup failed
