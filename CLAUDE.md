@@ -1,0 +1,118 @@
+# lola — karaoke appliance, project handover
+
+"Her name was Lola, she was a showgirl." `lola` is the repo name, binary name, systemd
+service name and the new Pi's hostname. Headless karaoke machine for a Raspberry Pi 4B. A rewrite inspired by
+[pikaraoke](https://github.com/vicwomg/pikaraoke) by vicwomg; credit it in the README.
+No license was visible on that repo, so share no code or assets with it unless a
+license permitting that is confirmed.
+
+## Working rules
+- Never read, print, export, decrypt or copy credentials from any credential store.
+- Commits: deliver the commit message as text; the owner runs the commit.
+- The Pi is for running and debugging only. All compiling happens on the dev laptop
+  (WSL2) or in GitHub Actions. The Pi is reached over SSH from the dev laptop.
+
+## Development setup
+- **Dev machine:** a Windows laptop running Claude Code inside WSL2 (Ubuntu).
+  Rust toolchain and `cargo-zigbuild` live in WSL2.
+- **Sync point:** the GitHub repo. GitHub Actions does release builds.
+- **Pi on the LAN:** `192.168.0.100` (DHCP; reserve it on the router). During development
+  the Pi is on **Ethernet to the router**, so Wi-Fi work (milestone 4) cannot cut the
+  dev connection.
+- **AP-mode testing:** a laptop joined to the Pi's hotspot has no internet, so those tests
+  are run by hand (on the second laptop) and the results reported back.
+- **Songs backup:** local only, with rsync from WSL2.
+
+## Hardware facts
+- Raspberry Pi 4B. A fresh SD card holds the new OS (the 32 GB "limit" is a myth; Imager
+  formats larger cards correctly). The old pikaraoke SD card stays untouched as the
+  fallback for parties and for the milestone 0 baseline.
+- Video: HDMI to the TV. Audio: the **3.5 mm headphone jack**, not HDMI.
+  Pin the ALSA device explicitly; do not rely on defaults.
+- The 5V rail is tight (an HDMI audio extractor was removed for power reasons).
+  Suspect undervoltage in any instability: `vcgencmd get_throttled` must be `0x0`.
+- Network: sometimes at the edge of Wi-Fi range, sometimes standalone in AP mode.
+
+## Why the old setup failed
+- yt-dlp breaks periodically, and pikaraoke versions pinned or bundled it, forcing app upgrades.
+- Pikaraoke's player became a browser page, which forced a desktop OS. That desktop is the
+  main cause of the slow, failing startup (to be confirmed by measurement).
+- The Node.js requirement is really yt-dlp's: it needs a JS runtime for YouTube player
+  challenges. **Any on-device YouTube downloader still needs one.** Use the single-file
+  Deno binary in /opt, and check whether a lighter runtime that yt-dlp supports
+  (e.g. QuickJS) is fast enough on the Pi.
+
+## Decisions
+- **OS:** Raspberry Pi OS Lite 64-bit, with no desktop, X or Wayland. Flash it from Windows with
+  Raspberry Pi Imager (enable SSH and Wi-Fi there). Then run one idempotent provisioning
+  script from the dev laptop over SSH. No Buildroot/Yocto unless measurements force it.
+- **Songs are never in the image.** They live on a USB stick formatted **ext4**, mounted
+  at the fixed path `/srv/songs` via `/etc/fstab` by UUID with `nofail` — no automounter,
+  so the path never drifts (desktop automount renames the mountpoint after unclean
+  removals). Not a partition on the SD card: Imager wipes the whole card. Until the stick
+  exists, `/srv/songs` is a plain directory on the SD card. App updates replace one
+  binary; reflashing is OS-only.
+- **App updates** are rare: download the release to the laptop and `scp` it to the Pi.
+  No GitHub credential on the Pi.
+- **App:** one Rust binary, cross-compiled for `aarch64-unknown-linux-gnu`
+  (cargo-zigbuild or cross; GitHub Actions release build).
+  - Web UI: axum serving plain HTML/JS. No npm, no frontend build step. QR code to join.
+  - Player: mpv drawing straight to the screen (`--vo=gpu --gpu-context=drm` or
+    `--vo=drm`, whichever works on the Pi 4), driven over its JSON socket interface.
+    Idle screen shows the QR code.
+  - Formats: MP4/WebM (YouTube downloads), CDG+MP3 pairs, and CDG+MP3 in `.zip`.
+  - **No pitch shifting** (not used).
+  - Downloads: run the standalone `yt-dlp_linux_aarch64` binary as an external command
+    only. Search with `ytsearchN:`. Self-update with `yt-dlp -U`, from a web UI
+    button and an optional timer. A broken YouTube must be fixable without an app release.
+    The updater also updates the Deno binary (newer yt-dlp may need a newer runtime).
+    Both come from public GitHub releases, so no credentials are needed.
+  - YouTube health check on the Pi: the machine is stored powered off between parties,
+    so at every boot (and after each update) download one fixed short video and show
+    "YouTube OK / broken" on the idle screen next to the QR code.
+  - Library: keep pikaraoke's filename convention (`Title---<videoid>.ext`) so the
+    existing song collection imports unchanged.
+  - Wi-Fi: NetworkManager via nmcli, D-Bus later if needed. The web page offers
+    scan, connect, forget and switch to AP mode, all live with no restart. Watchdog: if no
+    known network connects within ~60 s, raise a setup hotspot. The Pi 4's built-in
+    radio cannot reliably run client and AP at once, so a mode switch drops users briefly.
+    For poor range, recommend a USB Wi-Fi adapter with an external antenna (mind the 5V budget).
+
+## Status (handover 2026-11-28)
+- The Pi is running the **old pikaraoke setup** (old SD card) at `192.168.0.100`.
+  The owner is backing up the song collection from it first. Do not modify that card.
+- Next for the agent: milestone 0. Over SSH, run the measurement commands read-only
+  (`cat /etc/os-release; uname -a`, `systemd-analyze`, `systemd-analyze critical-chain`,
+  `systemd-analyze blame`, `vcgencmd get_throttled`, `vcgencmd measure_temp`, `df -h`,
+  `lsblk`, `sudo dmesg | grep -iE 'mmc|voltage|i/o error'`, `sudo journalctl -b -p warning`)
+  and write `docs/baseline.md`. The stopwatch boot time comes from the owner.
+  Note whether the measured boot was cold; uptime since the last power-on matters.
+- Also record from the old setup: where the songs live and how many/how large
+  (`du -sh`), the file formats present, and how pikaraoke is started (systemd unit,
+  autostart entry). This tells the USB stick size and the import path.
+- Not done yet: new SD card (to be bought; flash Pi OS Lite 64-bit, hostname `lola`),
+  USB stick, GitHub repo, WSL2 setup.
+
+## Milestones (riskiest first)
+0. Measure the current Pi (old SD card): `systemd-analyze blame`, `journalctl -b -p warning`,
+   `vcgencmd get_throttled`, SD card health, plus a stopwatch time from power-on to
+   pikaraoke's QR code. Record the results in `docs/baseline.md`.
+1. On fresh Pi OS Lite: mpv plays **one CDG+MP3 and one MP4** with sound from the
+   headphone jack, without a desktop. Note the exact mpv flags and ALSA device that work.
+   This validates the whole architecture; do it before writing app code.
+2. Player and queue, with the web UI to search the local library, queue, skip and see now-playing.
+3. yt-dlp search, download and self-update; Deno or alternative runtime in /opt.
+4. Wi-Fi manager and AP fallback watchdog.
+5. Provisioning script, systemd unit, and a release workflow.
+
+## Acceptance checks (independent of the developer)
+- 10 cold boots in a row, each reaching the QR code on the TV with zero failed starts;
+  the time from power-on is measured with a stopwatch and recorded.
+- `vcgencmd get_throttled` reads `0x0` after a 2-hour session.
+- Automated smoke test: queue a song over HTTP and confirm mpv reports playback
+  advancing over its socket.
+- Nightly scheduled GitHub Actions job: download one fixed karaoke video with the latest
+  yt-dlp (no update anywhere, just a check), which flags a YouTube breakage before a party.
+  Caveat: YouTube often bot-blocks GitHub runner IPs, so a failure there can be a false
+  alarm; the Pi's boot-time check is the one that counts.
+- Audio/video sync and audio quality from the jack: judged by ear. There is no automated check.
