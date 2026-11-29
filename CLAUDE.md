@@ -27,7 +27,11 @@ license permitting that is confirmed.
 - Raspberry Pi 4B. A fresh SD card holds the new OS (the 32 GB "limit" is a myth; Imager
   formats larger cards correctly). The old pikaraoke SD card stays untouched as the
   fallback for parties and for the milestone 0 baseline.
-- Video: HDMI to the TV. Audio: the **3.5 mm headphone jack**, not HDMI.
+- Video: HDMI to a **1024x600 LCD** (`HDMI-A-1`) by default; optionally a TV or projector
+  via HDMI instead. Priorities: (1) LCD only, working reliably; (2) later, swapping to a TV
+  without a restart: lola detects HDMI hotplug and restarts mpv with the new display's mode;
+  (3) nice to have, never done before: LCD and TV at the same time.
+  Audio: the **3.5 mm headphone jack**, not HDMI.
   Pin the ALSA device explicitly; do not rely on defaults.
 - The 5V rail is tight (an HDMI audio extractor was removed for power reasons).
   Suspect undervoltage in any instability: `vcgencmd get_throttled` must be `0x0`.
@@ -84,20 +88,25 @@ license permitting that is confirmed.
     radio cannot reliably run client and AP at once, so a mode switch drops users briefly.
     For poor range, recommend a USB Wi-Fi adapter with an external antenna (mind the 5V budget).
 
-## Status (handover 2026-11-28)
-- The Pi is running the **old pikaraoke setup** (old SD card) at `192.168.0.100`.
-  The owner is backing up the song collection from it first. Do not modify that card.
-- Next for the agent: milestone 0. Over SSH, run the measurement commands read-only
-  (`cat /etc/os-release; uname -a`, `systemd-analyze`, `systemd-analyze critical-chain`,
-  `systemd-analyze blame`, `vcgencmd get_throttled`, `vcgencmd measure_temp`, `df -h`,
-  `lsblk`, `sudo dmesg | grep -iE 'mmc|voltage|i/o error'`, `sudo journalctl -b -p warning`)
-  and write `docs/baseline.md`. The stopwatch boot time comes from the owner.
-  Note whether the measured boot was cold; uptime since the last power-on matters.
-- Also record from the old setup: where the songs live and how many/how large
-  (`du -sh`), the file formats present, and how pikaraoke is started (systemd unit,
-  autostart entry). This tells the USB stick size and the import path.
-- Not done yet: new SD card (to be bought; flash Pi OS Lite 64-bit, hostname `lola`),
-  USB stick, GitHub repo, WSL2 setup.
+## Status (2026-11-29)
+- **Milestone 0 done:** `docs/baseline.md`. **Milestone 1 done:** `docs/milestone1.md`
+  (working mpv flags and ALSA device are there).
+- **Milestone 2 done:** `docs/milestone2.md`. Tested on the laptop (unit tests +
+  `tests/smoke.rs`) and on the Pi with the LCD. lola is not started at boot yet (milestone 5);
+  start it by hand: `lola --songs /srv/songs` (installed in `/usr/local/bin`).
+- **Next: milestone 3** (yt-dlp).
+- The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
+  `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
+  (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in
+  `/srv/songs/_test/` (a plain directory; the USB stick is not set up yet).
+  The old pikaraoke card is the party fallback; do not modify it.
+- The Pi is often packed away; ask before assuming it is on.
+- Power: undervoltage on the battery's 5 V / 2 A output even without a desktop. A separate
+  12 V → 5.1 V ≥3 A converter for the Pi is the recommended fix (owner's decision).
+- Laptop toolchain: rustup stable, `cargo-zigbuild` + zig (pip), mpv 0.34 (for tests).
+  Pi build: `cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36`.
+- The song collection lives on the owner's **other** laptop; it is copied with rsync
+  from there.
 
 ## Milestones (riskiest first)
 0. Measure the current Pi (old SD card): `systemd-analyze blame`, `journalctl -b -p warning`,

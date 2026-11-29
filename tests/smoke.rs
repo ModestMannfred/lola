@@ -1,0 +1,232 @@
+//! Smoke test (acceptance check): start lola with a real mpv (no picture, no sound),
+//! queue songs over HTTP and confirm through mpv's own IPC socket that playback advances.
+//!
+//! Needs `mpv` on PATH. Test songs are generated here: a silent MP3 and a CD+G file.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+struct Lola(Child);
+
+impl Drop for Lola {
+    /// SIGTERM, so lola shuts down cleanly and stops its mpv; SIGKILL after 5 s.
+    fn drop(&mut self) {
+        let pid = self.0.id().to_string();
+        let _ = Command::new("kill").args(["-TERM", &pid]).status();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn queue_plays_and_skips() {
+    let dir = tempfile::tempdir().unwrap();
+    let songs = dir.path().join("songs");
+    std::fs::create_dir(&songs).unwrap();
+    write_song(&songs, "Test - Plain", 20);
+    write_zip(&songs, "Test - Zipped", 20);
+    std::fs::write(songs.join("Ignored.mp4.part"), b"x").unwrap();
+
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let sock = dir.path().join("mpv.sock");
+    let _lola = Lola(
+        Command::new(env!("CARGO_BIN_EXE_lola"))
+            .args(["--songs", songs.to_str().unwrap(), "--bind", "127.0.0.1"])
+            .args(["--port", &port.to_string(), "--public-url", "http://lola.test/"])
+            .args(["--mpv-socket", sock.to_str().unwrap()])
+            .arg("--mpv-output=--vo=null --ao=null")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start lola"),
+    );
+
+    let state = wait_for("lola web UI and mpv", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        s["player"]["mpv_running"].as_bool()?.then_some(s)
+    });
+    assert_eq!(state["songs"], 2, "the .part file must not count as a song");
+    assert_eq!(state["url"], "http://lola.test/");
+
+    let found = http(port, "GET", "/api/songs?q=plain", None).unwrap();
+    assert_eq!(found["songs"][0]["id"], "Test - Plain.cdg");
+    assert_eq!(found["songs"][0]["kind"], "cdg");
+
+    for id in ["Test - Plain.cdg", "Test - Zipped.zip"] {
+        http(port, "POST", "/api/queue", Some(json!({"song_id": id, "singer": "Smoke"}))).unwrap();
+    }
+    let missing = http(port, "POST", "/api/queue", Some(json!({"song_id": "../etc/passwd"})));
+    assert!(missing.is_err(), "unknown song ids must be rejected");
+
+    // Playback advances, as reported by mpv itself.
+    let mut mpv = MpvSocket::connect(&sock);
+    let path = mpv.get("path");
+    assert!(path.as_str().unwrap().ends_with("Test - Plain.cdg"), "mpv plays {path}");
+    wait_for("time-pos > 1 s in the first song", || {
+        (mpv.get("time-pos").as_f64()? > 1.0).then_some(())
+    });
+    let s = http(port, "GET", "/api/state", None).unwrap();
+    assert_eq!(s["player"]["now_playing"]["title"], "Test - Plain");
+    assert_eq!(s["player"]["now_playing"]["singer"], "Smoke");
+    assert_eq!(s["player"]["queue"][0]["title"], "Test - Zipped");
+
+    // Skip to the zipped song; it must play from its extracted .cdg with the .mp3.
+    http(port, "POST", "/api/skip", None).unwrap();
+    wait_for("zipped song playing past 1 s", || {
+        let p = mpv.get("path");
+        let t = mpv.get("time-pos").as_f64()?;
+        (p.as_str()?.ends_with("song.cdg") && t > 1.0).then_some(())
+    });
+    assert_eq!(mpv.get("audio-files"), json!([std::env::temp_dir().join("lola-zip/song.mp3")]));
+
+    // Software volume: starts at 100 %, set over HTTP, clamped to 0–100.
+    assert_eq!(mpv.get("volume").as_f64(), Some(100.0));
+    http(port, "POST", "/api/volume", Some(json!({"volume": 35}))).unwrap();
+    wait_for("volume 35", || (mpv.get("volume").as_f64()? == 35.0).then_some(()));
+    http(port, "POST", "/api/volume", Some(json!({"volume": 250}))).unwrap();
+    wait_for("volume clamped to 100", || (mpv.get("volume").as_f64()? == 100.0).then_some(()));
+    wait_for("state shows volume", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        (s["player"]["volume"].as_f64()? == 100.0).then_some(())
+    });
+
+    // Pause, then skip past the end of the queue: back to idle.
+    http(port, "POST", "/api/pause", None).unwrap();
+    wait_for("paused", || mpv.get("pause").as_bool()?.then_some(()));
+    http(port, "POST", "/api/skip", None).unwrap();
+    wait_for("idle", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        s["player"]["now_playing"].is_null().then_some(())
+    });
+    assert_eq!(mpv.get("idle-active"), json!(true));
+}
+
+fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Tiny HTTP/1.1 client (no extra dependencies). Errors on non-2xx.
+fn http(port: u16, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    let body = body.map(|b| b.to_string()).unwrap_or_default();
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).map_err(|e| e.to_string())?;
+    let status: u16 = resp.split(' ').nth(1).and_then(|c| c.parse().ok()).ok_or("bad response")?;
+    let content = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {content}"));
+    }
+    Ok(serde_json::from_str(content).unwrap_or(Value::Null))
+}
+
+struct MpvSocket {
+    w: UnixStream,
+    r: BufReader<UnixStream>,
+    id: u64,
+}
+
+impl MpvSocket {
+    fn connect(path: &Path) -> MpvSocket {
+        let w = UnixStream::connect(path).expect("connect to mpv socket");
+        w.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let r = BufReader::new(w.try_clone().unwrap());
+        MpvSocket { w, r, id: 1000 }
+    }
+
+    /// Property value, or null if unavailable (e.g. time-pos while idle).
+    fn get(&mut self, prop: &str) -> Value {
+        self.id += 1;
+        let req = json!({"command": ["get_property", prop], "request_id": self.id});
+        writeln!(self.w, "{req}").unwrap();
+        loop {
+            let mut line = String::new();
+            let n = self.r.read_line(&mut line).expect("read from mpv");
+            assert!(n > 0, "mpv closed its socket");
+            let msg: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if msg["request_id"] == self.id {
+                return msg.get("data").cloned().unwrap_or(Value::Null);
+            }
+        }
+    }
+}
+
+// ---- generated test media -------------------------------------------------------
+
+/// Silent MPEG-1 Layer III, 128 kbit/s, 44.1 kHz mono: valid frames full of zeros.
+fn silent_mp3(secs: u32) -> Vec<u8> {
+    let frames = secs * 44100 / 1152 + 1;
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        let mut frame = vec![0u8; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC4]);
+        out.extend(frame);
+    }
+    out
+}
+
+/// CD+G: 300 packets/s of 24 bytes; a colour table, a screen clear and some tiles.
+fn cdg(secs: u32) -> Vec<u8> {
+    let packet = |instr: u8, data: &[u8]| {
+        let mut p = vec![0u8; 24];
+        p[0] = 0x09;
+        p[1] = instr;
+        p[4..4 + data.len()].copy_from_slice(data);
+        p
+    };
+    let mut out = Vec::new();
+    for i in 0..secs * 300 {
+        let p = match i {
+            0 => packet(30, &[0x00, 0x04, 0x3C, 0x0F, 0x03, 0x30, 0x3F, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0]),
+            1..=16 => packet(1, &[0, (i - 1) as u8]),
+            i if i % 300 == 50 => {
+                let col = ((i / 300) % 50) as u8;
+                packet(6, &[0, 1 + (col % 3), 8, col, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F])
+            }
+            _ => vec![0u8; 24],
+        };
+        out.extend(p);
+    }
+    out
+}
+
+fn write_song(dir: &Path, name: &str, secs: u32) {
+    std::fs::write(dir.join(format!("{name}.cdg")), cdg(secs)).unwrap();
+    std::fs::write(dir.join(format!("{name}.mp3")), silent_mp3(secs)).unwrap();
+}
+
+fn write_zip(dir: &Path, name: &str, secs: u32) {
+    let f = std::fs::File::create(dir.join(format!("{name}.zip"))).unwrap();
+    let mut z = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    z.start_file(format!("{name}.cdg"), opts).unwrap();
+    z.write_all(&cdg(secs)).unwrap();
+    z.start_file(format!("{name}.mp3"), opts).unwrap();
+    z.write_all(&silent_mp3(secs)).unwrap();
+    z.finish().unwrap();
+}
