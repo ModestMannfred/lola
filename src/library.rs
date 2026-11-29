@@ -31,6 +31,9 @@ pub struct Song {
     /// The `.mp3` of a CD+G pair.
     #[serde(skip)]
     pub audio: Option<PathBuf>,
+    /// YouTube video id from pikaraoke's `Title---<id>` naming, if any.
+    #[serde(skip)]
+    pub youtube_id: Option<String>,
     #[serde(skip)]
     search_key: String,
 }
@@ -39,6 +42,7 @@ pub struct Song {
 pub struct Library {
     songs: Vec<Song>,
     by_id: HashMap<String, usize>,
+    by_youtube_id: HashMap<String, usize>,
 }
 
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv"];
@@ -78,11 +82,17 @@ impl Library {
                 kind,
                 path: path.clone(),
                 audio,
+                youtube_id: youtube_id_from_stem(stem).map(String::from),
             });
         }
         songs.sort_by(|a, b| a.search_key.cmp(&b.search_key).then(a.id.cmp(&b.id)));
         let by_id = songs.iter().enumerate().map(|(i, s)| (s.id.clone(), i)).collect();
-        Ok(Library { songs, by_id })
+        let by_youtube_id = songs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.youtube_id.clone().map(|y| (y, i)))
+            .collect();
+        Ok(Library { songs, by_id, by_youtube_id })
     }
 
     pub fn len(&self) -> usize {
@@ -91,6 +101,16 @@ impl Library {
 
     pub fn get(&self, id: &str) -> Option<&Song> {
         self.by_id.get(id).map(|&i| &self.songs[i])
+    }
+
+    /// The song downloaded from this YouTube video, if it is in the library.
+    pub fn by_youtube_id(&self, video_id: &str) -> Option<&Song> {
+        self.by_youtube_id.get(video_id).map(|&i| &self.songs[i])
+    }
+
+    /// The song whose file is `path`.
+    pub fn by_path(&self, path: &Path) -> Option<&Song> {
+        self.songs.iter().find(|s| s.path == path)
     }
 
     /// Songs whose title contains every word of `query` (case-insensitive).
@@ -135,7 +155,15 @@ pub fn title_from_stem(stem: &str) -> String {
     title.trim().to_string()
 }
 
-fn is_youtube_id(s: &str) -> bool {
+/// The `<id>` of a `Title---<id>` stem.
+pub fn youtube_id_from_stem(stem: &str) -> Option<&str> {
+    match stem.rsplit_once("---") {
+        Some((head, id)) if is_youtube_id(id) && !head.trim().is_empty() => Some(id),
+        _ => None,
+    }
+}
+
+pub fn is_youtube_id(s: &str) -> bool {
     s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -193,6 +221,9 @@ mod tests {
         assert_eq!(abba.audio.as_deref(), Some(d.join("ABBA - Fernando.mp3").as_path()));
         assert_eq!(lib.get("sub/Nested Song.webm").unwrap().kind, Kind::Video);
         assert_eq!(lib.get("Queen - Bohemian Rhapsody.zip").unwrap().kind, Kind::Zip);
+        assert_eq!(lib.by_youtube_id("bC4ER15Hj10").unwrap().title, "a-ha - Take On Me");
+        assert!(lib.by_youtube_id("xxxxxxxxxxx").is_none());
+        assert!(lib.by_path(&d.join("sub/Nested Song.webm")).is_some());
 
         let hits: Vec<_> = lib.search("take ME", 10).iter().map(|s| s.id.as_str()).collect();
         assert_eq!(hits, ["a-ha - Take On Me---bC4ER15Hj10.mp4"]);

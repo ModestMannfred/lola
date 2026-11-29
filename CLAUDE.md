@@ -94,12 +94,18 @@ license permitting that is confirmed.
 - **Milestone 2 done:** `docs/milestone2.md`. Tested on the laptop (unit tests +
   `tests/smoke.rs`) and on the Pi with the LCD. lola is not started at boot yet (milestone 5);
   start it by hand: `lola --songs /srv/songs` (installed in `/usr/local/bin`).
-- **Next: milestone 3** (yt-dlp).
+- **Milestone 3 done:** `docs/milestone3.md`. yt-dlp and Deno in `/opt/lola` (owned by `pi`);
+  YouTube search, download, update button and health check on the idle screen. A usability round
+  (library songs first in YouTube search) is still open there.
+- **Next: milestone 4** (Wi-Fi manager, hotspot fallback). Plug Ethernet back in first.
 - The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
   `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
   (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in
   `/srv/songs/_test/` (a plain directory; the USB stick is not set up yet).
   The old pikaraoke card is the party fallback; do not modify it.
+- Wi-Fi: saved NetworkManager connection to the home network (autoconnect), `192.168.0.83`.
+  Imager's Wi-Fi settings did not take effect: the radio was soft-blocked and no network was
+  saved. Pi OS Lite has no `rfkill` binary; use `nmcli radio wifi on` (milestones 4 and 5).
 - The Pi is often packed away; ask before assuming it is on.
 - Power: undervoltage on the battery's 5 V / 2 A output even without a desktop. A separate
   12 V → 5.1 V ≥3 A converter for the Pi is the recommended fix (owner's decision).

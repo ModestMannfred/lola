@@ -13,12 +13,14 @@ use serde_json::json;
 
 use crate::library::Library;
 use crate::player::{Cmd, Player};
+use crate::youtube::YouTube;
 
 #[derive(Clone)]
 pub struct AppState {
     pub library: Arc<RwLock<Library>>,
     pub songs_dir: PathBuf,
     pub player: Player,
+    pub youtube: YouTube,
     pub url: Arc<dyn Fn() -> String + Send + Sync>,
 }
 
@@ -34,6 +36,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/pause", post(pause))
         .route("/api/volume", post(volume))
         .route("/api/rescan", post(rescan))
+        .route("/api/youtube/search", get(yt_search))
+        .route("/api/youtube/download", post(yt_download))
+        .route("/api/youtube/update", post(yt_update))
+        .route("/api/youtube/check", post(yt_check))
         .with_state(state)
 }
 
@@ -54,7 +60,7 @@ async fn qr(State(st): State<AppState>) -> Response {
 async fn get_state(State(st): State<AppState>) -> Json<serde_json::Value> {
     let snap = st.player.snapshot();
     let songs = st.library.read().unwrap().len();
-    Json(json!({ "player": snap, "songs": songs, "url": (st.url)() }))
+    Json(json!({ "player": snap, "songs": songs, "url": (st.url)(), "youtube": st.youtube.status() }))
 }
 
 #[derive(Deserialize)]
@@ -116,6 +122,72 @@ async fn volume(State(st): State<AppState>, Json(b): Json<VolumeBody>) -> Status
         return StatusCode::BAD_REQUEST;
     }
     st.player.send(Cmd::SetVolume(b.volume));
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct YtSearchParams {
+    #[serde(default)]
+    q: String,
+}
+
+async fn yt_search(State(st): State<AppState>, Query(p): Query<YtSearchParams>) -> Response {
+    match st.youtube.search(&p.q).await {
+        Ok(results) => {
+            // Mark results that are already in the library, so the page can queue them directly.
+            let lib = st.library.read().unwrap();
+            let results: Vec<_> = results
+                .into_iter()
+                .map(|r| {
+                    let local = lib.by_youtube_id(&r.video_id).map(|s| s.id.clone());
+                    json!({ "video_id": r.video_id, "title": r.title, "channel": r.channel,
+                            "duration": r.duration, "song_id": local })
+                })
+                .collect();
+            Json(json!({ "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct YtDownloadBody {
+    video_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    singer: String,
+    #[serde(default = "yes")]
+    enqueue: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn yt_download(State(st): State<AppState>, Json(b): Json<YtDownloadBody>) -> Response {
+    let singer: String = b.singer.trim().chars().take(40).collect();
+    // Already downloaded earlier: just queue it.
+    let existing = st.library.read().unwrap().by_youtube_id(&b.video_id).cloned();
+    if let Some(song) = existing {
+        if b.enqueue {
+            st.player.send(Cmd::Enqueue { song, singer });
+        }
+        return Json(json!({ "queued": true, "downloaded": false })).into_response();
+    }
+    match st.youtube.download(b.video_id, b.title, singer, b.enqueue) {
+        Ok(job) => Json(json!({ "job": job, "downloaded": true })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+async fn yt_update(State(st): State<AppState>) -> StatusCode {
+    st.youtube.update();
+    StatusCode::NO_CONTENT
+}
+
+async fn yt_check(State(st): State<AppState>) -> StatusCode {
+    st.youtube.check();
     StatusCode::NO_CONTENT
 }
 

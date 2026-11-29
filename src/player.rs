@@ -176,6 +176,8 @@ pub struct Config {
     pub output_args: Vec<String>,
     pub library: Arc<RwLock<Library>>,
     pub url: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Status line for the idle screen (YouTube health).
+    pub status: Arc<dyn Fn() -> String + Send + Sync>,
     /// Software volume at start, 0–100 %.
     pub volume: f64,
 }
@@ -223,6 +225,10 @@ impl Actor {
             .arg("--no-terminal")
             .arg("--keep-open=no")
             .arg("--input-default-bindings=no")
+            // No on-screen controller: its idle screen ("Drop files or URLs to play here") would
+            // show behind ours, and it is useless without a mouse. --load-scripts only covers
+            // external scripts. No ytdl hook either: lola runs yt-dlp itself.
+            .args(["--osc=no", "--ytdl=no", "--load-scripts=no"])
             .arg(format!("--input-ipc-server={}", self.cfg.socket.display()))
             .arg(format!("--volume={}", self.state.read().unwrap().volume))
             .args(&self.cfg.output_args)
@@ -391,7 +397,7 @@ impl Actor {
         let w = dim(mpv.get("osd-width").await).unwrap_or(1280.0);
         let h = dim(mpv.get("osd-height").await).unwrap_or(720.0);
         let songs = self.cfg.library.read().unwrap().len();
-        let data = idle::ass(&(self.cfg.url)(), songs, w, h);
+        let data = idle::ass(&(self.cfg.url)(), songs, &(self.cfg.status)(), w, h);
         let cmd = json!({"name": "osd-overlay", "id": 1, "format": "ass-events",
                          "data": data, "res_x": w as i64, "res_y": h as i64});
         if let Err(e) = mpv.named(cmd).await {

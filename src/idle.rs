@@ -4,7 +4,7 @@
 use qrcode::{Color, QrCode};
 
 /// ASS events for mpv's `osd-overlay` command, for a canvas of `w` x `h` pixels.
-pub fn ass(url: &str, songs: usize, w: f64, h: f64) -> String {
+pub fn ass(url: &str, songs: usize, status: &str, w: f64, h: f64) -> String {
     let mut out = Vec::new();
     let cx = w / 2.0;
 
@@ -43,7 +43,7 @@ pub fn ass(url: &str, songs: usize, w: f64, h: f64) -> String {
     } else {
         out.push(text(cx, h * 0.4, h * 0.05, url));
     }
-    out.push(text(cx, h * 0.93, h * 0.03, &format!("{songs} songs")));
+    out.push(text(cx, h * 0.93, h * 0.03, &format!("{songs} songs  ·  {status}")));
     out.join("\n")
 }
 
@@ -56,9 +56,9 @@ fn text(x: f64, y: f64, size: f64, s: &str) -> String {
 mod tests {
     #[test]
     fn has_qr_and_url() {
-        let a = super::ass("http://192.168.0.100:8080/", 3178, 1024.0, 600.0);
+        let a = super::ass("http://192.168.0.100:8080/", 3178, "YouTube OK", 1024.0, 600.0);
         assert!(a.contains("http://192.168.0.100:8080/"));
-        assert!(a.contains("3178 songs"));
+        assert!(a.contains("3178 songs  ·  YouTube OK"));
         assert!(a.contains("\\p1}m 0 0 l"));
         assert_eq!(a.lines().count(), 6);
     }

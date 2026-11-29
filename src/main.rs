@@ -6,9 +6,10 @@ mod mpv;
 mod net;
 mod player;
 mod web;
+mod youtube;
 
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -46,6 +47,18 @@ struct Args {
     /// For a laptop without screen and sound: "--vo=null --ao=null".
     #[arg(long, default_value = PI_OUTPUT, allow_hyphen_values = true)]
     mpv_output: String,
+    /// yt-dlp binary (the standalone `yt-dlp_linux_aarch64`; must be writable for `-U`).
+    #[arg(long, default_value = "/opt/lola/yt-dlp")]
+    ytdlp: PathBuf,
+    /// Deno binary, yt-dlp's JS runtime (must be writable for `deno upgrade`).
+    #[arg(long, default_value = "/opt/lola/deno")]
+    deno: PathBuf,
+    /// Video downloaded by the YouTube health check ("Me at the zoo", 19 s).
+    #[arg(long, default_value = "jNQXAC9IVRw")]
+    health_video: String,
+    /// Update yt-dlp and Deno every N hours (0 = only from the web page).
+    #[arg(long, default_value_t = 0)]
+    update_hours: u64,
 }
 
 #[tokio::main]
@@ -64,16 +77,88 @@ async fn main() -> Result<()> {
     let url: Arc<dyn Fn() -> String + Send + Sync> =
         Arc::new(move || net::public_url(public_url.as_deref(), port));
 
+    // The player shows YouTube's health on the idle screen; YouTube is created after the player.
+    let youtube_cell: Arc<OnceLock<youtube::YouTube>> = Arc::default();
+    let cell = youtube_cell.clone();
+    let status: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
+        cell.get().map(|y| y.health_label()).unwrap_or(youtube::Health::Unknown.label()).to_string()
+    });
+
     let player = player::start(player::Config {
         mpv_binary: args.mpv.clone(),
         socket: args.mpv_socket.clone(),
         output_args: args.mpv_output.split_whitespace().map(String::from).collect(),
         library: library.clone(),
         url: url.clone(),
+        status,
         volume: args.volume.clamp(0.0, 100.0),
     });
 
-    let app = web::router(web::AppState { library, songs_dir: args.songs.clone(), player, url: url.clone() });
+    // After a download: rescan the library, then queue the new song if asked to.
+    let on_downloaded: youtube::OnDownloaded = {
+        let (library, player, dir) = (library.clone(), player.clone(), args.songs.clone());
+        Arc::new(move |path, singer, enqueue| {
+            let (library, player, dir) = (library.clone(), player.clone(), dir.clone());
+            tokio::spawn(async move {
+                match tokio::task::spawn_blocking(move || library::Library::scan(&dir)).await {
+                    Ok(Ok(lib)) => {
+                        let song = lib.by_path(&path).cloned();
+                        *library.write().unwrap() = lib;
+                        player.send(player::Cmd::RefreshIdle);
+                        match song {
+                            Some(song) if enqueue => player.send(player::Cmd::Enqueue { song, singer }),
+                            Some(_) => {}
+                            None => tracing::warn!("downloaded file not in library: {}", path.display()),
+                        }
+                    }
+                    Ok(Err(e)) => tracing::warn!("rescan after download: {e}"),
+                    Err(e) => tracing::warn!("rescan after download: {e}"),
+                }
+            });
+        })
+    };
+    let on_change: youtube::OnChange = {
+        let player = player.clone();
+        Arc::new(move || player.send(player::Cmd::RefreshIdle))
+    };
+    let youtube = youtube::YouTube::start(
+        youtube::Config {
+            ytdlp: args.ytdlp.clone(),
+            deno: args.deno.clone(),
+            songs_dir: args.songs.clone(),
+            health_video: args.health_video.clone(),
+            update_hours: args.update_hours,
+        },
+        on_downloaded,
+        on_change,
+    );
+    let _ = youtube_cell.set(youtube.clone());
+
+    // Redraw the idle screen when the address changes (Wi-Fi joins, hotspot mode, ...).
+    {
+        let (url, player) = (url.clone(), player.clone());
+        tokio::spawn(async move {
+            let mut last = url();
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+            loop {
+                tick.tick().await;
+                let now = url();
+                if now != last {
+                    info!("address changed: {now}");
+                    player.send(player::Cmd::RefreshIdle);
+                    last = now;
+                }
+            }
+        });
+    }
+
+    let app = web::router(web::AppState {
+        library,
+        songs_dir: args.songs.clone(),
+        player,
+        youtube,
+        url: url.clone(),
+    });
     let listener = tokio::net::TcpListener::bind((args.bind.as_str(), args.port))
         .await
         .with_context(|| format!("listening on {}:{}", args.bind, args.port))?;

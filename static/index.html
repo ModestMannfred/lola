@@ -46,6 +46,12 @@
   .join img { width: 7rem; height: 7rem; background: #fff; border-radius: .4rem; padding: .3rem; }
   .err { color: #ff8a8a; }
   .vol { margin-top: .75rem; }
+  .tabs { display: flex; gap: .4rem; margin-bottom: .5rem; }
+  .tabs button { flex: 1; }
+  .tabs button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .mini { height: .25rem; margin: .35rem 0 0; }
+  .ok { color: var(--ok); } .bad { color: #ff8a8a; }
+  pre { white-space: pre-wrap; font-size: .8rem; color: var(--dim); margin: .5rem 0 0; }
   .vol input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
   .vol .pct { width: 3rem; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
   .vol button { width: 2.6rem; padding: .45rem 0; }
@@ -76,8 +82,20 @@
   <input id="singer" placeholder="Who is singing?" maxlength="40" autocomplete="name">
 
   <h2>Find a song <span id="count" class="muted"></span></h2>
-  <input id="q" type="search" placeholder="Artist or title" autocomplete="off">
+  <div class="tabs">
+    <button id="tab-lib" class="on">Library</button>
+    <button id="tab-yt">YouTube</button>
+  </div>
+  <div class="row">
+    <input id="q" class="grow" type="search" placeholder="Artist or title" autocomplete="off">
+    <button id="btn-yt-search" class="primary" hidden>Search</button>
+  </div>
   <ul id="results" class="card" style="margin-top:.5rem"></ul>
+
+  <div id="dl-box" hidden>
+    <h2>Downloads</h2>
+    <ul id="downloads" class="card"></ul>
+  </div>
 
   <h2>Up next</h2>
   <ul id="queue" class="card"><li class="muted">The queue is empty</li></ul>
@@ -90,6 +108,16 @@
       <div class="muted" id="url"></div>
       <button id="btn-rescan" style="margin-top:.75rem">Rescan songs</button>
     </div>
+  </div>
+  <h2>YouTube</h2>
+  <div class="card">
+    <div class="row">
+      <span class="grow" id="yt-health">…</span>
+      <button id="btn-yt-check">Check</button>
+      <button id="btn-yt-update">Update</button>
+    </div>
+    <div class="muted" id="yt-versions"></div>
+    <pre id="yt-report" hidden></pre>
   </div>
   <p class="err" id="error"></p>
 </main>
@@ -179,6 +207,8 @@ async function refresh() {
     $("btn-pause").disabled = $("btn-skip").disabled = !p.now_playing;
     if (!volBusy) showVolume(p.volume);
 
+    renderYouTube(s.youtube);
+
     const q = $("queue");
     q.replaceChildren();
     if (!p.queue.length) q.append(li("The queue is empty", null, null)), q.firstChild.classList.add("muted");
@@ -192,6 +222,96 @@ async function refresh() {
     $("error").textContent = "Cannot reach lola: " + e.message;
   }
 }
+
+function renderYouTube(y) {
+  if (!y) return;
+  const h = y.health, el = $("yt-health");
+  const labels = { unknown: "Not checked yet", checking: "Checking…", updating: "Updating…",
+                   ok: "YouTube OK", broken: "YouTube broken" };
+  el.textContent = labels[h.state] + (h.state === "broken" && h.error ? ": " + h.error : "");
+  el.className = "grow " + (h.state === "ok" ? "ok" : h.state === "broken" ? "bad" : "muted");
+  const busy = h.state === "checking" || h.state === "updating";
+  $("btn-yt-check").disabled = $("btn-yt-update").disabled = busy;
+  $("yt-versions").textContent = "yt-dlp " + (y.ytdlp_version || "?") + " · " + (y.deno_version || "deno ?");
+  $("yt-report").hidden = !y.last_update;
+  $("yt-report").textContent = y.last_update || "";
+
+  const ul = $("downloads");
+  $("dl-box").hidden = !y.jobs.length;
+  ul.replaceChildren();
+  y.jobs.slice().reverse().forEach(j => {
+    const state = { waiting: "Waiting", downloading: Math.round(j.percent) + " %",
+                    done: "Done" + (j.enqueue ? " — queued" : ""), failed: "Failed: " + (j.error || "") }[j.state];
+    const item = li(j.title || j.video_id, (j.singer ? j.singer + " · " : "") + state, null);
+    if (j.state === "downloading" || j.state === "waiting") {
+      const bar = document.createElement("div");
+      bar.className = "bar mini";
+      const fill = document.createElement("div");
+      fill.style.width = j.percent + "%";
+      bar.append(fill);
+      item.firstChild.append(bar);
+    }
+    ul.append(item);
+  });
+}
+
+// Search mode: the local library (live, as you type) or YouTube (on Enter / button).
+let mode = "lib";
+function setMode(m) {
+  mode = m;
+  $("tab-lib").classList.toggle("on", m === "lib");
+  $("tab-yt").classList.toggle("on", m === "yt");
+  $("btn-yt-search").hidden = m !== "yt";
+  $("q").placeholder = m === "yt" ? "Search YouTube (karaoke is added)" : "Artist or title";
+  $("results").replaceChildren();
+  if (m === "lib") search();
+}
+$("tab-lib").addEventListener("click", () => setMode("lib"));
+$("tab-yt").addEventListener("click", () => setMode("yt"));
+
+function dur(t) { return t ? fmt(t) : ""; }
+
+async function ytSearch() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const seq = ++searchSeq;
+  const ul = $("results");
+  ul.replaceChildren(li("Searching YouTube…", null, null));
+  try {
+    const r = await api("GET", "/api/youtube/search?q=" + encodeURIComponent(q));
+    if (seq !== searchSeq || mode !== "yt") return;
+    ul.replaceChildren();
+    r.results.forEach(v => {
+      const sub = [v.channel, dur(v.duration)].filter(Boolean).join(" · ");
+      const local = v.song_id;
+      ul.append(li(v.title, sub, btn(local ? "Add" : "Get", "primary", async ev => {
+        ev.target.disabled = true;
+        try {
+          if (local) {
+            await api("POST", "/api/queue", { song_id: local, singer: singer.value });
+            toast("Added: " + v.title);
+          } else {
+            await api("POST", "/api/youtube/download",
+                      { video_id: v.video_id, title: v.title, singer: singer.value, enqueue: true });
+            toast("Downloading — queued when done");
+          }
+          refresh();
+        } catch (e) { toast("Failed: " + e.message); ev.target.disabled = false; }
+      })));
+    });
+    if (!r.results.length) ul.append(li("Nothing found", null, null));
+  } catch (e) {
+    if (seq === searchSeq) ul.replaceChildren(li("YouTube search failed", e.message, null));
+  }
+}
+$("btn-yt-search").addEventListener("click", ytSearch);
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && mode === "yt") ytSearch(); });
+$("btn-yt-check").addEventListener("click", async () => { await api("POST", "/api/youtube/check"); refresh(); });
+$("btn-yt-update").addEventListener("click", async () => {
+  await api("POST", "/api/youtube/update");
+  toast("Updating yt-dlp and Deno…");
+  refresh();
+});
 
 let searchSeq = 0;
 async function search() {
@@ -255,7 +375,10 @@ $("vol-down").addEventListener("click", () => setVolume(+$("vol").value - 10));
 $("vol-up").addEventListener("click", () => setVolume(+$("vol").value + 10));
 
 let timer;
-$("q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 200); });
+$("q").addEventListener("input", () => {
+  if (mode !== "lib") return;
+  clearTimeout(timer); timer = setTimeout(search, 200);
+});
 $("btn-skip").addEventListener("click", async () => { await api("POST", "/api/skip"); refresh(); });
 $("btn-pause").addEventListener("click", async () => { await api("POST", "/api/pause"); refresh(); });
 $("btn-rescan").addEventListener("click", async () => {

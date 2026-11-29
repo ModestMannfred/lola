@@ -72,8 +72,8 @@ fn queue_plays_and_skips() {
 
     // Playback advances, as reported by mpv itself.
     let mut mpv = MpvSocket::connect(&sock);
-    let path = mpv.get("path");
-    assert!(path.as_str().unwrap().ends_with("Test - Plain.cdg"), "mpv plays {path}");
+    let path = wait_for("mpv to load the first song", || mpv.get("path").as_str().map(String::from));
+    assert!(path.ends_with("Test - Plain.cdg"), "mpv plays {path}");
     wait_for("time-pos > 1 s in the first song", || {
         (mpv.get("time-pos").as_f64()? > 1.0).then_some(())
     });
@@ -112,6 +112,103 @@ fn queue_plays_and_skips() {
     });
     assert_eq!(mpv.get("idle-active"), json!(true));
 }
+
+/// YouTube path with stand-ins for yt-dlp and Deno (no network): health check at start,
+/// search, download into the songs directory, rescan and automatic queueing.
+#[test]
+fn youtube_download_is_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let songs = dir.path().join("songs");
+    std::fs::create_dir(&songs).unwrap();
+    // Plays while the download runs, so the downloaded song waits in the queue.
+    write_song(&songs, "Blocker", 30);
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ytdlp = bin.join("yt-dlp");
+    std::fs::write(&ytdlp, FAKE_YTDLP).unwrap();
+    let deno = bin.join("deno");
+    std::fs::write(&deno, "#!/bin/sh\necho 'deno 9.9.9'\n").unwrap();
+    for f in [&ytdlp, &deno] {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let sock = dir.path().join("mpv.sock");
+    let _lola = Lola(
+        Command::new(env!("CARGO_BIN_EXE_lola"))
+            .args(["--songs", songs.to_str().unwrap(), "--bind", "127.0.0.1"])
+            .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
+            .args(["--ytdlp", ytdlp.to_str().unwrap(), "--deno", deno.to_str().unwrap()])
+            .arg("--mpv-output=--vo=null --ao=null")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start lola"),
+    );
+
+    let state = wait_for("health check OK", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        (s["youtube"]["health"]["state"] == "ok").then_some(s)
+    });
+    assert_eq!(state["youtube"]["ytdlp_version"], "2099.01.01");
+    assert_eq!(state["youtube"]["deno_version"], "deno 9.9.9");
+    assert_eq!(state["songs"], 1);
+    http(port, "POST", "/api/queue", Some(json!({"song_id": "Blocker.cdg"}))).unwrap();
+
+    let found = http(port, "GET", "/api/youtube/search?q=fake", None).unwrap();
+    assert_eq!(found["results"][0]["video_id"], "abcdefghijk");
+    assert_eq!(found["results"][0]["song_id"], Value::Null);
+
+    let body = json!({"video_id": "abcdefghijk", "title": "Fake Song", "singer": "Tube"});
+    http(port, "POST", "/api/youtube/download", Some(body.clone())).unwrap();
+    let bad = json!({"video_id": "../../etc", "title": "x"});
+    assert!(http(port, "POST", "/api/youtube/download", Some(bad)).is_err(), "bad ids must be rejected");
+
+    let s = wait_for("download done and queued", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        let done = s["youtube"]["jobs"][0]["state"] == "done";
+        let queued = s["player"]["queue"].as_array()?.iter().any(|i| i["singer"] == "Tube");
+        (done && queued).then_some(s)
+    });
+    assert_eq!(s["songs"], 2);
+    assert_eq!(s["player"]["now_playing"]["title"], "Blocker");
+    assert!(songs.join("Fake Song---abcdefghijk.mp4").exists());
+    assert!(!songs.join(".lola-tmp").read_dir().unwrap().any(|_| true), "temp dir must be empty");
+
+    // Now in the library: search marks it, and "download" again just queues it.
+    let found = http(port, "GET", "/api/youtube/search?q=fake", None).unwrap();
+    assert_eq!(found["results"][0]["song_id"], "Fake Song---abcdefghijk.mp4");
+    let again = http(port, "POST", "/api/youtube/download", Some(body)).unwrap();
+    assert_eq!(again["downloaded"], false);
+}
+
+/// Behaves like the parts of yt-dlp that lola uses.
+const FAKE_YTDLP: &str = r#"#!/bin/sh
+case "$*" in
+  *--version*) echo 2099.01.01; exit 0 ;;
+  *" -U"*|"-U") echo "yt-dlp is up to date"; exit 0 ;;
+  *ytsearch*) echo '{"entries":[{"id":"abcdefghijk","title":"Fake Song (Karaoke)","channel":"Fake","duration":61}]}'; exit 0 ;;
+esac
+out=""; url=""; print=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    --print) print="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+id="${url##*v=}"
+title="Fake Song"
+[ "$id" = "jNQXAC9IVRw" ] && title="Me at the zoo"
+file=$(printf '%s' "$out" | sed "s|%(title)s|$title|; s|%(id)s|$id|; s|%(ext)s|mp4|")
+mkdir -p "$(dirname "$file")"
+echo "PROGRESS  50.0%"
+printf 'not really a video' > "$file"
+echo "PROGRESS 100.0%"
+[ "$print" = "after_move:filepath" ] && echo "$file"
+exit 0
+"#;
 
 fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
