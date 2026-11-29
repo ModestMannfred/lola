@@ -203,6 +203,13 @@
       <span class="grow" id="lib-count"></span>
       <button id="btn-rescan">Rescan songs</button>
     </div>
+
+    <h2>Score display</h2>
+    <div class="card row">
+      <input id="demo-name" class="grow" placeholder="Name" maxlength="40" autocomplete="off">
+      <input id="demo-score" style="width:5.5rem" type="number" min="40" max="100" placeholder="Score">
+      <button id="btn-demo">Try</button>
+    </div>
     </div>
   </section>
 </main>
@@ -705,6 +712,14 @@ async function setVolume(v) {
 $("vol").addEventListener("input", () => setVolume(+$("vol").value));
 $("vol-down").addEventListener("click", () => setVolume(+$("vol").value - 10));
 $("vol-up").addEventListener("click", () => setVolume(+$("vol").value + 10));
+
+$("btn-demo").addEventListener("click", async () => {
+  const score = parseInt($("demo-score").value, 10);
+  try {
+    await api("POST", "/api/score/demo",
+              { singer: $("demo-name").value, score: isNaN(score) ? null : score });
+  } catch (e) { toast("Failed: " + e.message); }
+});
 
 $("btn-rescan").addEventListener("click", async () => {
   const r = await api("POST", "/api/rescan");

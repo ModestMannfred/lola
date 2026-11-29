@@ -51,6 +51,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/pin", post(admin_pin))
+        .route("/api/score/demo", post(score_demo))
         .layer(axum::middleware::from_fn(crate::auth::client_cookie))
         .with_state(state)
 }
@@ -374,4 +375,24 @@ async fn admin_pin(State(st): State<AppState>, who: Who, Json(b): Json<PinBody>)
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct ScoreDemoBody {
+    #[serde(default)]
+    singer: String,
+    score: Option<u32>,
+}
+
+/// Admin: show the score display (drum roll, crowd, confetti) without a song.
+async fn score_demo(State(st): State<AppState>, who: Who, Json(b): Json<ScoreDemoBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
+    if st.player.snapshot().now_playing.is_some() {
+        return (StatusCode::CONFLICT, "a song is playing").into_response();
+    }
+    let singer: String = b.singer.trim().chars().take(40).collect();
+    st.player.send(Cmd::ScoreDemo { singer, score: b.score });
+    StatusCode::ACCEPTED.into_response()
 }

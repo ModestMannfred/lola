@@ -44,7 +44,42 @@ pub struct Snapshot {
     pub position: Option<f64>,
     pub duration: Option<f64>,
     pub mpv_running: bool,
+    /// The score while it is on the screen; gone afterwards (scores are not kept).
+    pub score: Option<Scored>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Scored {
+    pub title: String,
+    pub singer: String,
+    pub score: u32,
+    pub comment: &'static str,
+    #[serde(skip)]
+    pub cheer: crate::score::Cheer,
+}
+
+/// The rolling number before the score lands: frame delays in ms. About 1.1 s at full speed,
+/// then a smooth spin-down (each step ~10 % longer than the last) so it reads as slowing, not as
+/// lag. They add up to score::ROLL_SECS (2.4 s), when the drum roll in the clip hits.
+const ROLL_MS: [u64; 54] = [
+    30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, // 1110
+    33, 36, 40, 43, 48, 52, 57, 63, 69, 76, 83, 91, 100, 110, 120, 132, 137,
+];
+// The rolling number must land exactly on the drum roll's hit in the clips: checked at compile time.
+const _: () = {
+    let (mut i, mut sum) = (0, 0);
+    while i < ROLL_MS.len() {
+        sum += ROLL_MS[i];
+        i += 1;
+    }
+    assert!(sum == (crate::score::ROLL_SECS * 1000.0) as u64, "ROLL_MS must add up to ROLL_SECS");
+};
+/// How long the final score stays on the screen before the next song starts (the crowd in the
+/// clip fades out by then), and the frame interval of the confetti meanwhile.
+const SCORE_HOLD_SECS: u64 = 5;
+/// If the clip's start isn't reported within this time, the number rolls without waiting.
+const ROLL_START_TIMEOUT_MS: u64 = 800;
+const CONFETTI_FRAME_MS: u64 = 50;
 
 #[derive(Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // short-lived, one at a time
@@ -116,6 +151,12 @@ impl Core {
         }
     }
 
+    /// The item that just finished, if `entry` is the current song and it played to the end.
+    pub fn finished(&self, entry: Option<i64>, reason: &str) -> Option<Item> {
+        let ours = entry.is_some() && entry == self.current_entry;
+        if ours && reason == "eof" { self.current.clone() } else { None }
+    }
+
     pub fn on_end_file(&mut self, entry: Option<i64>, reason: &str) -> Action {
         let ours = entry.is_some() && entry == self.current_entry;
         if ours && matches!(reason, "eof" | "error") { self.advance() } else { Action::Nothing }
@@ -155,6 +196,15 @@ pub enum Cmd {
     TogglePause,
     SetVolume(f64),
     RefreshIdle,
+    /// A frame of the rolling number (`Some(n)`) or the final score (`None`), for this token.
+    ScoreFrame { token: u64, rolling: Option<u32>, frame: u32 },
+    /// Start the rolling number for this token (sent when the clip starts, or on a timeout).
+    StartRoll(u64),
+    /// The score display with this token is over.
+    ScoreDone(u64),
+    /// Admin demo: the score display without a song (only while nothing plays). A fixed score
+    /// can be given to try a particular reaction.
+    ScoreDemo { singer: String, score: Option<u32> },
 }
 
 #[derive(Clone)]
@@ -186,12 +236,27 @@ pub struct Config {
     pub join: Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>,
     /// Software volume at start, 0–100 %.
     pub volume: f64,
+    /// Show a random score after each song sung to the end.
+    pub score: bool,
+    /// Directory with the cheer clips (see score::install_sounds); none: silent scores.
+    pub sounds: Option<PathBuf>,
 }
 
 pub fn start(cfg: Config) -> Player {
     let (tx, rx) = mpsc::unbounded_channel();
     let state = Arc::new(RwLock::new(Snapshot { volume: cfg.volume, ..Snapshot::default() }));
-    let actor = Actor { cfg, core: Core::default(), state: state.clone(), rx };
+    let actor = Actor {
+        cfg,
+        core: Core::default(),
+        state: state.clone(),
+        rx,
+        tx: tx.clone(),
+        rng: crate::score::Rng::new(),
+        held: None,
+        score_token: 0,
+        sfx_loads: 0,
+        roll_waiting: None,
+    };
     tokio::spawn(actor.run());
     Player { tx, state }
 }
@@ -201,6 +266,17 @@ struct Actor {
     core: Core,
     state: Arc<RwLock<Snapshot>>,
     rx: mpsc::UnboundedReceiver<Cmd>,
+    /// For messages to itself (end of the score display).
+    tx: mpsc::UnboundedSender<Cmd>,
+    rng: crate::score::Rng,
+    /// The next song, held back while the score is on the screen.
+    held: Option<Action>,
+    score_token: u64,
+    /// Cheer clips loaded into mpv whose start-file event hasn't arrived yet. Their start must
+    /// not clear the score screen or count as a queued song starting.
+    sfx_loads: u32,
+    /// Token of a score whose rolling number waits for its clip to start (to stay in sync).
+    roll_waiting: Option<u64>,
 }
 
 impl Actor {
@@ -210,6 +286,10 @@ impl Actor {
                 warn!("mpv: {e:#}");
             }
             self.core.reset_playback();
+            self.held = None; // mpv is gone: no song is waiting for the score to end
+            self.score_token += 1;
+            self.sfx_loads = 0;
+            self.roll_waiting = None;
             {
                 let mut s = self.state.write().unwrap();
                 s.mpv_running = false;
@@ -302,6 +382,11 @@ impl Actor {
                     info!("removed queue entry {id}");
                 }
             }
+            Cmd::Skip if self.held.is_some() => {
+                // Skip during the score display: on to the next song right away.
+                info!("skip (score)");
+                self.end_score(mpv).await;
+            }
             Cmd::Skip => {
                 info!("skip");
                 let action = self.core.skip();
@@ -320,6 +405,27 @@ impl Actor {
                     warn!("setting volume: {e:#}");
                 }
             }
+            Cmd::ScoreDemo { singer, score } => {
+                if self.core.is_idle() && self.held.is_none() && self.roll_waiting.is_none() {
+                    info!("score demo for {singer:?}");
+                    self.show_score_for("(demo)".into(), singer, score, Action::Nothing, mpv).await;
+                }
+            }
+            Cmd::StartRoll(token) => {
+                if self.roll_waiting == Some(token) {
+                    self.start_roll(token);
+                }
+            }
+            Cmd::ScoreFrame { token, rolling, frame } => {
+                if token == self.score_token {
+                    self.draw_score(mpv, rolling, frame).await;
+                }
+            }
+            Cmd::ScoreDone(token) => {
+                if token == self.score_token {
+                    self.end_score(mpv).await;
+                }
+            }
             Cmd::RefreshIdle => {
                 if self.core.is_idle() {
                     self.draw_idle(mpv).await;
@@ -333,11 +439,19 @@ impl Actor {
     async fn handle_event(&mut self, mpv: &Mpv, ev: Value) {
         let entry = ev.get("playlist_entry_id").and_then(Value::as_i64);
         match ev.get("event").and_then(Value::as_str) {
+            Some("start-file") if self.sfx_loads > 0 => {
+                self.sfx_loads -= 1; // a score clip, not a song: leave screen and queue alone
+                if let Some(token) = self.roll_waiting {
+                    self.start_roll(token); // the drum roll is playing: roll the number now
+                }
+            }
             Some("start-file") => {
                 if let Some(e) = entry {
                     self.core.on_start_file(e);
                 }
-                let _ = mpv.named(json!({"name": "osd-overlay", "id": 1, "format": "none", "data": ""})).await;
+                for id in [1, 3] {
+                    let _ = mpv.named(json!({"name": "osd-overlay", "id": id, "format": "none", "data": ""})).await;
+                }
                 self.draw_playing(mpv).await;
             }
             Some("end-file") => {
@@ -346,8 +460,12 @@ impl Actor {
                     let err = ev.get("file_error").cloned().unwrap_or_default();
                     warn!("mpv could not play a file: {err}");
                 }
+                let finished = self.core.finished(entry, reason);
                 let action = self.core.on_end_file(entry, reason);
-                self.apply(mpv, action).await;
+                match finished {
+                    Some(item) if self.cfg.score => self.show_score(mpv, item, action).await,
+                    _ => self.apply(mpv, action).await,
+                }
             }
             Some("property-change") if ev.get("name").and_then(Value::as_str) == Some("osd-dimensions") => {
                 // The screen size is often unknown right after start, and the black bars change
@@ -401,6 +519,137 @@ impl Actor {
                     }
                 },
             }
+        }
+    }
+
+    /// Shows the score for the song that just ended: a rolling number that slows down and lands,
+    /// then the comment. The next song waits until it is over.
+    async fn show_score(&mut self, mpv: &Mpv, item: Item, next: Action) {
+        self.show_score_for(item.title, item.singer, None, next, mpv).await;
+    }
+
+    async fn show_score_for(&mut self, title: String, singer: String, fixed: Option<u32>, next: Action, mpv: &Mpv) {
+        let score = match fixed {
+            _ if crate::score::is_tobi(&singer) => crate::score::score_for(&singer, &mut self.rng),
+            Some(s) => s.clamp(40, 100),
+            None => crate::score::score_for(&singer, &mut self.rng),
+        };
+        let cheer = crate::score::cheer(score);
+        let item = (title, singer);
+        let scored = Scored {
+            title: item.0.clone(),
+            singer: item.1.clone(),
+            score,
+            comment: crate::score::comment(score, cheer, &mut self.rng),
+            cheer,
+        };
+        info!("score {score} for {:?} ({:?}), {cheer:?}", item.1, item.0);
+        // The address overlay belongs to the song that just ended.
+        let _ = mpv.named(json!({"name": "osd-overlay", "id": 2, "format": "none", "data": ""})).await;
+        self.state.write().unwrap().score = Some(scored);
+        match next {
+            Action::Load(_) => self.held = Some(next),
+            other => self.apply(mpv, other).await, // nothing next: idle screen underneath
+        }
+        self.score_token += 1;
+        let token = self.score_token;
+        // Play the clip (drum roll, hit, crowd); the number starts rolling when the clip starts.
+        if self.play_cheer(mpv, cheer).await {
+            self.roll_waiting = Some(token);
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ROLL_START_TIMEOUT_MS)).await;
+                let _ = tx.send(Cmd::StartRoll(token));
+            });
+        } else {
+            self.start_roll(token);
+        }
+    }
+
+    /// Sends the frames of the score display: the rolling number, then the landed score with
+    /// confetti, then the end.
+    fn start_roll(&mut self, token: u64) {
+        self.roll_waiting = None;
+        let tx = self.tx.clone();
+        let mut rng = crate::score::Rng::new();
+        tokio::spawn(async move {
+            let mut frame = 0;
+            for ms in ROLL_MS {
+                let rolling = Some(crate::score::rolling(&mut rng));
+                if tx.send(Cmd::ScoreFrame { token, rolling, frame }).is_err() {
+                    return;
+                }
+                frame += 1;
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            // Landed: frame `landing` plays the cheer; later frames only move the confetti.
+            for _ in 0..(SCORE_HOLD_SECS * 1000 / CONFETTI_FRAME_MS) {
+                if tx.send(Cmd::ScoreFrame { token, rolling: None, frame }).is_err() {
+                    return;
+                }
+                frame += 1;
+                tokio::time::sleep(Duration::from_millis(CONFETTI_FRAME_MS)).await;
+            }
+            let _ = tx.send(Cmd::ScoreDone(token));
+        });
+    }
+
+    /// One frame of the score screen: a rolling number with a little confetti, or the final
+    /// score with the comment and confetti matching the cheer. The first final frame plays the cheer.
+    async fn draw_score(&mut self, mpv: &Mpv, rolling: Option<u32>, frame: u32) {
+        let Some(s) = self.state.read().unwrap().score.clone() else { return };
+        let d = mpv.get("osd-dimensions").await.unwrap_or_default();
+        let num = |k: &str, def: f64| d.get(k).and_then(Value::as_f64).filter(|&x| x > 0.0).unwrap_or(def);
+        let (w, h) = (num("w", 1280.0), num("h", 720.0));
+        // No confetti while rolling (it would give the result away); it bursts when the score lands.
+        let data = match rolling {
+            Some(n) => idle::score(&s.singer, n, "", "FFFFFF", w, h, None),
+            None => {
+                let (count, waves) = s.cheer.confetti();
+                let burst = idle::Burst {
+                    t: frame.saturating_sub(ROLL_MS.len() as u32),
+                    count,
+                    waves,
+                    vegetables: s.cheer == crate::score::Cheer::Boo,
+                };
+                idle::score(&s.singer, s.score, s.comment, s.cheer.color(), w, h, Some(burst))
+            }
+        };
+        let cmd = json!({"name": "osd-overlay", "id": 3, "format": "ass-events", "z": 10,
+                         "data": data, "res_x": w as i64, "res_y": h as i64});
+        if let Err(e) = mpv.named(cmd).await {
+            warn!("drawing the score: {e:#}");
+        }
+    }
+
+    /// Plays a score clip through mpv (so lola's volume applies). mpv is idle at this point:
+    /// the song has ended and the next one is held back. Returns whether a clip was started.
+    async fn play_cheer(&mut self, mpv: &Mpv, cheer: crate::score::Cheer) -> bool {
+        let Some(dir) = &self.cfg.sounds else { return false };
+        let path = dir.join(cheer.file_name());
+        let Some(p) = path.to_str() else { return false };
+        // The last song's per-file settings must not apply to the clip.
+        let _ = mpv.command(vec![json!("change-list"), json!("audio-files"), json!("clr"), json!("")]).await;
+        let _ = mpv.set("vf", json!("")).await;
+        let _ = mpv.set("pause", json!(false)).await;
+        self.sfx_loads += 1;
+        match mpv.command(vec![json!("loadfile"), json!(p), json!("replace")]).await {
+            Ok(_) => true,
+            Err(e) => {
+                self.sfx_loads -= 1;
+                warn!("playing the score clip: {e:#}");
+                false
+            }
+        }
+    }
+
+    /// Removes the score and starts the song that was held back, if any. Scores are not kept.
+    async fn end_score(&mut self, mpv: &Mpv) {
+        self.score_token += 1; // a pending timer no longer matters
+        self.state.write().unwrap().score = None;
+        let _ = mpv.named(json!({"name": "osd-overlay", "id": 3, "format": "none", "data": ""})).await;
+        if let Some(action) = self.held.take() {
+            self.apply(mpv, action).await;
         }
     }
 
@@ -549,6 +798,12 @@ mod tests {
             Action::Load(i) => i.song_id,
             other => panic!("expected Load, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rolling_number_lands_on_the_drum_roll_hit() {
+        let total: u64 = ROLL_MS.iter().sum();
+        assert_eq!(total, (crate::score::ROLL_SECS * 1000.0) as u64);
     }
 
     #[test]

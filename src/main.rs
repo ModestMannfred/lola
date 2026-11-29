@@ -6,6 +6,7 @@ mod library;
 mod mpv;
 mod net;
 mod player;
+mod score;
 mod web;
 mod wifi;
 mod youtube;
@@ -39,6 +40,9 @@ struct Args {
     /// Software volume at start, 0–100 %.
     #[arg(long, default_value_t = 100.0)]
     volume: f64,
+    /// Show a random score after each song sung to the end.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    score: bool,
     /// mpv binary.
     #[arg(long, default_value = "mpv")]
     mpv: String,
@@ -118,6 +122,10 @@ async fn main() -> Result<()> {
         status,
         join,
         volume: args.volume.clamp(0.0, 100.0),
+        score: args.score,
+        sounds: score::install_sounds(&std::env::temp_dir().join("lola-sounds"))
+            .map_err(|e| tracing::warn!("cheer sounds unavailable: {e}"))
+            .ok(),
     });
 
     let wifi = wifi::Wifi::start(

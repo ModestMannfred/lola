@@ -286,6 +286,55 @@ fn guests_cannot_sabotage() {
     assert_eq!(boss.req("POST", "/api/volume", Some(json!({"volume": 40}))).0, 403);
 }
 
+/// A song sung to the end gets a score; the next song waits until the score display is over.
+#[test]
+fn finished_song_gets_a_score() {
+    let dir = tempfile::tempdir().unwrap();
+    let songs = dir.path().join("songs");
+    std::fs::create_dir(&songs).unwrap();
+    write_song(&songs, "Short One", 3);
+    write_song(&songs, "Next One", 30);
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let sock = dir.path().join("mpv.sock");
+    let _lola = Lola(
+        Command::new(env!("CARGO_BIN_EXE_lola"))
+            .args(["--songs", songs.to_str().unwrap(), "--bind", "127.0.0.1"])
+            .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
+            .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
+            .arg("--mpv-output=--vo=null --ao=null")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start lola"),
+    );
+    wait_for("lola up", || http(port, "GET", "/api/state", None).ok());
+    for id in ["Short One.cdg", "Next One.cdg"] {
+        http(port, "POST", "/api/queue", Some(json!({"song_id": id, "singer": "Ann"}))).unwrap();
+    }
+    let scored = wait_for("a score", || {
+        let s = http(port, "GET", "/api/state", None).ok()?;
+        let sc = s["player"]["score"].clone();
+        (!sc.is_null()).then_some(sc)
+    });
+    let shown_at = Instant::now();
+    assert_eq!(scored["title"], "Short One");
+    assert_eq!(scored["singer"], "Ann");
+    let n = scored["score"].as_u64().unwrap();
+    assert!((40..=100).contains(&n), "score {n}");
+    assert!(!scored["comment"].as_str().unwrap().is_empty());
+
+    // The next song only starts after the score display (~2.6 s rolling + 4 s).
+    let mut mpv = MpvSocket::connect(&sock);
+    wait_for("next song playing", || {
+        let p = mpv.get("path");
+        p.as_str()?.ends_with("Next One.cdg").then_some(())
+    });
+    let waited = shown_at.elapsed();
+    assert!(waited >= Duration::from_secs(5), "next song started after {waited:?}");
+    // Scores are not kept once the display is over.
+    let s = http(port, "GET", "/api/state", None).unwrap();
+    assert!(s["player"]["score"].is_null(), "score gone after the display");
+}
+
 /// A phone: a cookie jar of one.
 struct Phone {
     port: u16,

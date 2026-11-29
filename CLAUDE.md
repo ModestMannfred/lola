@@ -110,6 +110,12 @@ license permitting that is confirmed.
   search ~3 ms. Cold-boot acceptance passed (5 of 5, owner's call). Open: the 2-hour check
   (needs the separate 5 V supply), first release tag, cleanup from `tools/song_audit.py`
   (report in `local/`, never committed).
+- **Score after each song done** (`src/score.rs`, `assets/sounds/README.md`): our own generous
+  distribution (mean ~81, floor 40, tested over 100,000 samples), drum roll with the number landing
+  on its hit at 2.4 s, crowd reaction by score (golf 30–74 "meh", applause 75–89, cheering 90+),
+  confetti burst from 75 up, booing with rotten vegetables below 30, which only Tobi/Tobias reaches
+  (easter egg). Sounds are CC0 (Freesound, BigSoundBank), nothing from pikaraoke. Scores are not
+  kept. Admin demo: Setup tab, "Score display" (`POST /api/score/demo`).
 - **Address during songs done:** bottom left; CD+G: two lines in the left black bar, larger;
   videos: one line, semi-transparent. A QR code during songs was tried and dropped: in the
   ~95 px bar on the 7" LCD it was too small for phones to read.
@@ -147,11 +153,6 @@ license permitting that is confirmed.
 - **Kamikaze karaoke mode** (like a random-song adder). Open, to clarify with the owner: random
   song for whoever taps (title hidden until it starts?), random singer from recent names, or
   random songs when the queue runs empty.
-- **Random score after each song** (owner liked pikaraoke's; write our own, share no code).
-  pikaraoke's felt "abnormally negative" despite curving up to ~77, so ours gets an explicit,
-  generous distribution and a test that samples it ~100,000 times and checks mean, median,
-  share below 60 and share of perfect scores against targets the owner sets (proposal: mean
-  78–82, ≤5 % below 60, 2–3 % perfect 100, hard floor). Shown with a short comment on screen.
 - **Popular songs list** (browse, in addition to search): songs ranked by how often and how
   recently they were queued. Needs a persistent play history in the state directory
   (song id + timestamp per queue/play), since the queue itself is lost on restart.
