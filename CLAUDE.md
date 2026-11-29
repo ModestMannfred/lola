@@ -106,8 +106,13 @@ license permitting that is confirmed.
   updates the Pi (idempotent); lola runs as `lola.service` on **port 80** and starts at boot
   (QR code 40 s after power-on). Deploy new builds through the script, not by hand.
   GitHub workflows: CI, release on tag, nightly YouTube check.
-- **Open:** acceptance checks (10 cold boots, 2-hour `get_throttled`), USB stick setup, first
-  release tag; then the backlog below.
+- **Songs stick done:** `docs/songs-stick.md`; 3,187 songs (20 GB) on it, rescan 0.25 s,
+  search ~3 ms. Cold-boot acceptance passed (5 of 5, owner's call). Open: the 2-hour check
+  (needs the separate 5 V supply), first release tag, cleanup from `tools/song_audit.py`
+  (report in `local/`, never committed).
+- **Address during songs done:** bottom left; CD+G: two lines in the left black bar, larger;
+  videos: one line, semi-transparent. A QR code during songs was tried and dropped: in the
+  ~95 px bar on the 7" LCD it was too small for phones to read.
 - The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
   `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
   (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in
@@ -142,9 +147,6 @@ license permitting that is confirmed.
 - **Kamikaze karaoke mode** (like a random-song adder). Open, to clarify with the owner: random
   song for whoever taps (title hidden until it starts?), random singer from recent names, or
   random songs when the queue runs empty.
-- **Address or small QR code over running songs**, unobtrusive. Same ASS overlay technique as the
-  idle screen, small and semi-transparent in a corner; for CD+G (4:3) the QR fits into the black
-  side bars on the 16:9 LCD.
 - **Random score after each song** (owner liked pikaraoke's; write our own, share no code).
   pikaraoke's felt "abnormally negative" despite curving up to ~77, so ours gets an explicit,
   generous distribution and a test that samples it ~100,000 times and checks mean, median,

@@ -323,6 +323,8 @@ impl Actor {
             Cmd::RefreshIdle => {
                 if self.core.is_idle() {
                     self.draw_idle(mpv).await;
+                } else {
+                    self.draw_playing(mpv).await; // e.g. the address changed
                 }
             }
         }
@@ -336,6 +338,7 @@ impl Actor {
                     self.core.on_start_file(e);
                 }
                 let _ = mpv.named(json!({"name": "osd-overlay", "id": 1, "format": "none", "data": ""})).await;
+                self.draw_playing(mpv).await;
             }
             Some("end-file") => {
                 let reason = ev.get("reason").and_then(Value::as_str).unwrap_or("");
@@ -347,9 +350,12 @@ impl Actor {
                 self.apply(mpv, action).await;
             }
             Some("property-change") if ev.get("name").and_then(Value::as_str) == Some("osd-dimensions") => {
-                // The screen size is often unknown right after start; redraw once it is.
+                // The screen size is often unknown right after start, and the black bars change
+                // with every song's aspect ratio: redraw whichever overlay is showing.
                 if self.core.is_idle() {
                     self.draw_idle(mpv).await;
+                } else {
+                    self.draw_playing(mpv).await;
                 }
             }
             Some("property-change") => {
@@ -398,7 +404,24 @@ impl Actor {
         }
     }
 
+    /// The address while a song plays (bottom left; in the black bar if there is one): overlay 2.
+    async fn draw_playing(&self, mpv: &Mpv) {
+        let d = mpv.get("osd-dimensions").await.unwrap_or_default();
+        let num = |k: &str| d.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        let (w, h) = (num("w"), num("h"));
+        if w <= 0.0 || h <= 0.0 {
+            return; // not known yet; the osd-dimensions event will bring us back
+        }
+        let data = idle::playing(&(self.cfg.url)(), h, num("ml"));
+        let cmd = json!({"name": "osd-overlay", "id": 2, "format": "ass-events",
+                         "data": data, "res_x": w as i64, "res_y": h as i64});
+        if let Err(e) = mpv.named(cmd).await {
+            warn!("drawing the address overlay: {e:#}");
+        }
+    }
+
     async fn draw_idle(&self, mpv: &Mpv) {
+        let _ = mpv.named(json!({"name": "osd-overlay", "id": 2, "format": "none", "data": ""})).await;
         let dim = |v: Result<Value>| v.ok().and_then(|v| v.as_f64()).filter(|&x| x > 0.0);
         let w = dim(mpv.get("osd-width").await).unwrap_or(1280.0);
         let h = dim(mpv.get("osd-height").await).unwrap_or(720.0);

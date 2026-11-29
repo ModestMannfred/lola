@@ -80,6 +80,53 @@ fn qr(out: &mut Vec<String>, data: &str, cx: f64, top: f64, max: f64) -> f64 {
     side
 }
 
+/// Overlay while a song plays, so guests who arrive later can still join: only the address,
+/// bottom left (a QR code at this size was too small for phones to read on the 7" LCD).
+/// `margin_left` is the black bar left of the picture. CD+G is almost square, so on a 16:9
+/// screen the bar is wide enough for the address on two lines, larger, covering nothing.
+/// Videos fill the screen: one line, small and semi-transparent in the corner.
+pub fn playing(url: &str, h: f64, margin_left: f64) -> String {
+    let host = url.trim_start_matches("http://").trim_end_matches('/');
+    let pad = 6.0;
+    let corner = h * 0.028;
+    let (first, second) = split_host(host);
+    let longest = first.len().max(second.len()) as f64;
+    let font = ((margin_left - 2.0 * pad) / (0.6 * longest)).min(h * 0.06);
+    if font >= corner {
+        let s = |t: &str| t.chars().filter(|c| !matches!(c, '{' | '}' | '\\' | '\n')).collect::<String>();
+        let x = margin_left / 2.0;
+        return format!(
+            "{{\\an2\\pos({x},{})\\fs{font}\\bord1.5\\shad0\\1c&HFFFFFF&\\3c&H000000&}}{}\\N{}",
+            h - pad,
+            s(first),
+            s(second)
+        );
+    }
+    // \an1: anchored bottom-left; alpha &H70& lets the picture show through.
+    small_text(pad, h - pad, corner, host, 1, "&H70&")
+}
+
+/// Splits an address at the dot nearest its middle, keeping the dot on the first line:
+/// "192.168.0.83" → ("192.168.", "0.83").
+fn split_host(host: &str) -> (&str, &str) {
+    let mid = host.len() / 2;
+    match host
+        .match_indices('.')
+        .map(|(i, _)| i + 1)
+        .min_by_key(|&i| (i.abs_diff(mid), std::cmp::Reverse(i))) // tie: shorter second line
+    {
+        Some(i) if i < host.len() => host.split_at(i),
+        _ => (host, ""),
+    }
+}
+
+fn small_text(x: f64, y: f64, size: f64, s: &str, align: u8, alpha: &str) -> String {
+    let s: String = s.chars().filter(|c| !matches!(c, '{' | '}' | '\\' | '\n')).collect();
+    format!(
+        "{{\\an{align}\\pos({x},{y})\\fs{size}\\bord1.5\\shad0\\1c&HFFFFFF&\\3c&H000000&\\alpha{alpha}}}{s}"
+    )
+}
+
 fn text(x: f64, y: f64, size: f64, s: &str) -> String {
     let s: String = s.chars().filter(|c| !matches!(c, '{' | '}' | '\\' | '\n')).collect();
     format!("{{\\an8\\pos({x},{y})\\fs{size}\\bord2\\shad0\\1c&HFFFFFF&\\3c&H000000&}}{s}")
@@ -105,6 +152,25 @@ mod tests {
         assert!(a.contains("3178 songs  ·  YouTube OK"));
         assert_eq!(a.matches("\\p1}m 0 0 l").count(), 1);
         assert_eq!(a.lines().count(), 6);
+    }
+
+    #[test]
+    fn playing_overlay_is_only_the_address() {
+        let url = "http://192.168.0.83/";
+        assert_eq!(split_host("192.168.0.83"), ("192.168.", "0.83"));
+        assert_eq!(split_host("lola.local"), ("lola.", "local"));
+        assert_eq!(split_host("lola"), ("lola", ""));
+        // CD+G on a 1024x600 screen: bars of ~95 px; two lines centred in the left bar.
+        let cdg = playing(url, 600.0, 95.5);
+        assert!(cdg.contains("192.168.\\N0.83"), "{cdg}");
+        assert!(cdg.contains("\\an2\\pos(47.75,"), "centred in the left bar: {cdg}");
+        assert!(!cdg.contains("\\p1"), "no QR code");
+        // Bigger than the corner text.
+        let fs: f64 = cdg.split("\\fs").nth(1).unwrap().split('\\').next().unwrap().parse().unwrap();
+        assert!(fs > 600.0 * 0.028, "font {fs}");
+        // A video fills the screen: one line, bottom left, semi-transparent.
+        let video = playing(url, 600.0, 0.0);
+        assert!(video.contains("\\an1") && video.contains("192.168.0.83") && video.contains("\\alpha&H70&"));
     }
 
     #[test]
