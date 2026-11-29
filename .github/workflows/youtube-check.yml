@@ -1,0 +1,36 @@
+# Nightly: does the latest yt-dlp (with Deno) still download from YouTube?
+# Flags a YouTube breakage before a party. Nothing is updated anywhere; this only checks.
+# Caveat: YouTube often blocks GitHub's runner addresses, so a failure here can be a false
+# alarm. The Pi's own check at boot (idle screen: "YouTube OK / broken") is the one that counts.
+name: YouTube check
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    name: Download with the latest yt-dlp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Latest yt-dlp and Deno
+        run: |
+          mkdir -p bin
+          curl -fsSL -o bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
+          chmod +x bin/yt-dlp
+          curl -fsSL -o deno.zip https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip
+          unzip -q deno.zip -d bin
+          bin/yt-dlp --version
+          bin/deno --version | head -1
+      - name: Download the health-check video (same as lola's)
+        run: |
+          bin/yt-dlp --ignore-config --no-warnings --js-runtimes deno:bin/deno \
+            -S "vcodec:h264,res:1080,acodec:m4a" --merge-output-format mp4 \
+            -o "out/%(id)s.%(ext)s" "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+          ls -l out/
+          test -s out/jNQXAC9IVRw.mp4

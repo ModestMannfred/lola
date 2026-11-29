@@ -14,7 +14,19 @@ separate rewrite and shares no code with it; it keeps pikaraoke's file naming
 - `Name.cdg` + `Name.mp3`
 - `Name.zip` containing one `.cdg` and one `.mp3`
 
-## Run
+## Install on a Pi
+
+Flash Raspberry Pi OS Lite 64-bit (trixie) with Raspberry Pi Imager (hostname `lola`, user `pi`,
+SSH on), add your SSH key with `ssh-copy-id`, then from the laptop:
+
+```
+deploy/provision.sh pi@<pi-address> path/to/lola     # binary from a release or your own build
+```
+
+The script is idempotent; run it again for updates. lola then starts at boot and serves
+`http://<pi-address>/`. Details: `docs/milestone5.md`.
+
+## Run by hand
 
 On the Pi (defaults are the Pi 4 settings: DRM output, hardware decoding, headphone jack):
 

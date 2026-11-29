@@ -55,8 +55,9 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../static/index.html"))
+/// The page, never cached: after an update, phones must not keep running an old version.
+async fn index() -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-cache, no-store, must-revalidate")], Html(include_str!("../static/index.html")))
 }
 
 async fn qr(State(st): State<AppState>) -> Response {

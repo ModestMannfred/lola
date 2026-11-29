@@ -384,7 +384,7 @@ let armedRemove = null, armedTimer = null, lastQueue = [], lastYt = null;
 function renderQueue(queue, yt) {
   lastQueue = queue;
   lastYt = yt;
-  const active = yt ? yt.jobs.filter(j => j.state === "waiting" || j.state === "downloading").length : 0;
+  const active = (yt && yt.jobs ? yt.jobs : []).filter(j => j.state === "waiting" || j.state === "downloading").length;
   const n = queue.length + active;
   $("queue-badge").hidden = !n;
   $("queue-badge").textContent = n;
@@ -525,10 +525,11 @@ function renderYouTube(y) {
   $("yt-report").hidden = !y.last_update;
   $("yt-report").textContent = y.last_update || "";
 
+  const jobs = y.jobs || [];
   const ul = $("downloads");
-  $("dl-box").hidden = !y.jobs.length;
+  $("dl-box").hidden = !jobs.length;
   ul.replaceChildren();
-  y.jobs.slice().reverse().forEach(j => {
+  jobs.slice().reverse().forEach(j => {
     const state = { waiting: "Waiting", downloading: Math.round(j.percent) + " %",
                     done: "Done" + (j.enqueue ? " — queued" : ""), failed: "Failed: " + (j.error || "") }[j.state];
     const item = li(j.title || j.video_id, (j.singer ? j.singer + " · " : "") + state, null);
@@ -554,8 +555,10 @@ $("btn-yt-update").addEventListener("click", async () => {
 let wifiNetsKey = "", wifiKnownKey = "", openNet = null, lastWifi = null;
 function renderWifi(w, force) {
   lastWifi = w;
-  $("wifi-box").hidden = !w || w.mode === "unavailable";
-  if (!w || w.mode === "unavailable") return;
+  // Guests only get the mode, not the details: nothing to show them here.
+  const show = isAdmin && w && w.mode !== "unavailable" && Array.isArray(w.networks);
+  $("wifi-box").hidden = !show;
+  if (!show) return;
   const st = {
     client: "Connected to " + (w.ssid || "?") + (w.signal != null ? " (" + w.signal + " %)" : ""),
     hotspot: "Hotspot “" + w.hotspot_ssid + "” · password " + w.hotspot_password,
@@ -604,10 +607,10 @@ function renderWifi(w, force) {
   const kkey = JSON.stringify(w.known);
   if (kkey !== wifiKnownKey) {
     wifiKnownKey = kkey;
-    $("wifi-known-box").hidden = !w.known.length;
+    $("wifi-known-box").hidden = !(w.known || []).length;
     const ul = $("wifi-known");
     ul.replaceChildren();
-    w.known.forEach(k => ul.append(li(k.name, null, btn("Forget", "", async () => {
+    (w.known || []).forEach(k => ul.append(li(k.name, null, btn("Forget", "", async () => {
       try { await api("POST", "/api/wifi/forget", { uuid: k.uuid }); toast("Forgotten: " + k.name); }
       catch (e) { toast("Failed: " + e.message); }
       refresh();

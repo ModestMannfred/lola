@@ -92,11 +92,9 @@ license permitting that is confirmed.
 - **Milestone 0 done:** `docs/baseline.md`. **Milestone 1 done:** `docs/milestone1.md`
   (working mpv flags and ALSA device are there).
 - **Milestone 2 done:** `docs/milestone2.md`. Tested on the laptop (unit tests +
-  `tests/smoke.rs`) and on the Pi with the LCD. lola is not started at boot yet (milestone 5);
-  start it by hand: `lola --songs /srv/songs` (installed in `/usr/local/bin`).
+  `tests/smoke.rs`) and on the Pi with the LCD.
 - **Milestone 3 done:** `docs/milestone3.md`. yt-dlp and Deno in `/opt/lola` (owned by `pi`);
-  YouTube search, download, update button and health check on the idle screen. A usability round
-  (library songs first in YouTube search) is still open there.
+  YouTube search, download, update button and health check on the idle screen.
 - **Milestone 4 done:** `docs/milestone4.md`. Wi-Fi manager and hotspot fallback; polkit rule
   for `pi` installed by hand on the Pi.
 - **Web page usability round done:** `docs/web-ui.md` (tabs; library songs first in YouTube
@@ -104,7 +102,12 @@ license permitting that is confirmed.
 - lola's state lives in `~/.local/state/lola/` on the Pi: `hotspot-password`, `admin-pin`,
   `admin-tokens` (all 0600). Never print them; the owner reads the PIN on the Pi. Reprovisioning
   must keep this directory.
-- **Next: milestone 5** (provisioning script, systemd unit, release workflow). Plug Ethernet in.
+- **Milestone 5 done:** `docs/milestone5.md`. `deploy/provision.sh pi@<pi> [binary]` sets up or
+  updates the Pi (idempotent); lola runs as `lola.service` on **port 80** and starts at boot
+  (QR code 40 s after power-on). Deploy new builds through the script, not by hand.
+  GitHub workflows: CI, release on tag, nightly YouTube check.
+- **Open:** acceptance checks (10 cold boots, 2-hour `get_throttled`), USB stick setup, first
+  release tag; then the backlog below.
 - The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
   `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
   (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in
@@ -147,6 +150,12 @@ license permitting that is confirmed.
   generous distribution and a test that samples it ~100,000 times and checks mean, median,
   share below 60 and share of perfect scores against targets the owner sets (proposal: mean
   78–82, ≤5 % below 60, 2–3 % perfect 100, hard floor). Shown with a short comment on screen.
+- **Popular songs list** (browse, in addition to search): songs ranked by how often and how
+  recently they were queued. Needs a persistent play history in the state directory
+  (song id + timestamp per queue/play), since the queue itself is lost on restart.
+  Ranking proposal: each play counts with a weight that halves over time (e.g. half-life
+  ~3 months), so old favourites fade slowly and recent hits rise. Shown as its own view
+  in the Songs tab, with "Add" like search results.
 - From earlier rounds: swap LCD ↔ TV without restart (HDMI hotplug); later maybe LCD and TV at once.
 
 ## Acceptance checks (independent of the developer)

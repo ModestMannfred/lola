@@ -1,0 +1,23 @@
+[Unit]
+Description=lola karaoke machine
+Documentation=https://github.com/ModestMannfred/lola
+# No network-online wait: lola's Wi-Fi watchdog handles a missing network (hotspot).
+After=NetworkManager.service sound.target
+Wants=NetworkManager.service
+
+[Service]
+User=pi
+Group=pi
+SupplementaryGroups=video render audio input
+Environment=HOME=/home/pi
+ExecStart=/usr/local/bin/lola --songs /srv/songs --port 80
+# Port 80 without running as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=2
+# Stop mpv and yt-dlp together with lola.
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

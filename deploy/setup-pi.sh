@@ -1,0 +1,129 @@
+#!/bin/bash
+# Runs ON the Pi as root (started by provision.sh). Idempotent: safe to run again at any time.
+# Sets up a freshly flashed Raspberry Pi OS Lite 64-bit (trixie) as a lola appliance.
+#
+#   LOLA_BIN=/tmp/lola-new   new lola binary to install (optional)
+#   LOLA_UNIT=/tmp/lola.service
+#
+# Never touches lola's state (~pi/.local/state/lola: hotspot password, admin PIN) or the songs.
+set -euo pipefail
+
+USER_NAME=pi
+OPT=/opt/lola
+SONGS=/srv/songs
+
+step() { printf '\n== %s\n' "$*"; }
+changed() { printf '   changed: %s\n' "$*"; }
+ok() { printf '   ok: %s\n' "$*"; }
+
+[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
+id "$USER_NAME" >/dev/null 2>&1 || { echo "user $USER_NAME missing"; exit 1; }
+[ "$(dpkg --print-architecture)" = arm64 ] || { echo "expected arm64 (Pi OS Lite 64-bit)"; exit 1; }
+. /etc/os-release
+[ "${VERSION_CODENAME:-}" = trixie ] || echo "warning: tested on trixie, this is ${VERSION_CODENAME:-unknown}"
+
+step "sudo without password for $USER_NAME"
+f=/etc/sudoers.d/010_pi-nopasswd
+want="$USER_NAME ALL=(ALL) NOPASSWD: ALL"
+if [ "$(cat "$f" 2>/dev/null)" != "$want" ]; then
+  tmp=$(mktemp); echo "$want" > "$tmp"
+  visudo -cf "$tmp" >/dev/null && install -m 440 "$tmp" "$f" && changed "$f"
+  rm -f "$tmp"
+else ok "$f"; fi
+
+step "packages"
+missing=()
+for p in mpv ffmpeg curl; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+if [ ${#missing[@]} -gt 0 ]; then
+  apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"
+  changed "installed ${missing[*]}"
+else ok "mpv ffmpeg curl"; fi
+
+step "yt-dlp and Deno in $OPT (owned by $USER_NAME, so they can update themselves)"
+install -d -o "$USER_NAME" -g "$USER_NAME" "$OPT"
+if [ ! -x "$OPT/yt-dlp" ]; then
+  curl -fsSL -o "$OPT/yt-dlp" https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64
+  chmod 755 "$OPT/yt-dlp"; changed "yt-dlp $("$OPT/yt-dlp" --version)"
+else ok "yt-dlp $("$OPT/yt-dlp" --version)"; fi
+if [ ! -x "$OPT/deno" ]; then
+  tmp=$(mktemp -d)
+  curl -fsSL -o "$tmp/deno.zip" https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip
+  python3 -m zipfile -e "$tmp/deno.zip" "$tmp/"
+  install -m 755 "$tmp/deno" "$OPT/deno"; rm -rf "$tmp"
+  changed "$("$OPT/deno" --version | head -1)"
+else ok "$("$OPT/deno" --version | head -1)"; fi
+chown "$USER_NAME:$USER_NAME" "$OPT/yt-dlp" "$OPT/deno"
+
+step "songs directory $SONGS"
+if mountpoint -q "$SONGS"; then ok "$SONGS is a mount (USB stick)"
+elif [ -d "$SONGS" ]; then ok "$SONGS exists (plain directory; USB stick not set up)"
+else install -d -o "$USER_NAME" -g "$USER_NAME" "$SONGS"; changed "created $SONGS"; fi
+
+step "NetworkManager permissions for lola (polkit)"
+f=/etc/polkit-1/rules.d/50-lola-networkmanager.rules
+rule='// lola (running as user pi, also as a service without a login session) manages Wi-Fi:
+// scan, connect, forget, hotspot. Only NetworkManager actions are allowed.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.user == "pi") {
+        return polkit.Result.YES;
+    }
+});'
+if [ "$(cat "$f" 2>/dev/null)" != "$rule" ]; then
+  printf '%s\n' "$rule" > "$f"; chmod 644 "$f"; changed "$f"
+else ok "$f"; fi
+
+step "boot: quiet console, no cursor"
+f=/boot/firmware/cmdline.txt
+line=$(head -1 "$f")
+new=$line
+for opt in quiet loglevel=3 vt.global_cursor_default=0 logo.nologo consoleblank=0; do
+  case " $new " in *" $opt "*) ;; *) new="$new $opt" ;; esac
+done
+if [ "$new" != "$line" ]; then
+  cp "$f" "$f.before-lola"
+  printf '%s\n' "$new" > "$f"; changed "$f (backup: $f.before-lola)"
+else ok "$f"; fi
+
+step "boot: services an appliance doesn't need"
+# cloud-init only applies Imager's first-boot settings; afterwards it costs ~3 s per boot.
+if [ ! -e /etc/cloud/cloud-init.disabled ] && [ -d /etc/cloud ]; then
+  touch /etc/cloud/cloud-init.disabled; changed "cloud-init disabled"
+else ok "cloud-init"; fi
+for u in bluetooth.service udisks2.service NetworkManager-wait-online.service \
+         apt-daily.timer apt-daily-upgrade.timer; do
+  if systemctl is-enabled "$u" >/dev/null 2>&1; then
+    systemctl disable --now "$u" >/dev/null 2>&1 || true; changed "disabled $u"
+  else ok "$u off"; fi
+done
+
+step "lola binary"
+if [ -n "${LOLA_BIN:-}" ] && [ -f "$LOLA_BIN" ]; then
+  install -m 755 "$LOLA_BIN" /usr/local/bin/lola; rm -f "$LOLA_BIN"
+  changed "installed $(/usr/local/bin/lola --version)"
+elif [ -x /usr/local/bin/lola ]; then ok "$(/usr/local/bin/lola --version)"
+else echo "   missing: no /usr/local/bin/lola and no LOLA_BIN given"; fi
+
+step "systemd unit"
+restart=no
+if [ -n "${LOLA_UNIT:-}" ] && [ -f "$LOLA_UNIT" ]; then
+  if ! cmp -s "$LOLA_UNIT" /etc/systemd/system/lola.service; then
+    install -m 644 "$LOLA_UNIT" /etc/systemd/system/lola.service
+    systemctl daemon-reload; changed "lola.service"; restart=yes
+  else ok "lola.service"; fi
+  rm -f "$LOLA_UNIT"
+fi
+# A lola started by hand (development) would hold the screen and the mpv socket.
+if pgrep -x lola >/dev/null && ! systemctl is-active -q lola; then
+  pkill -x lola || true; sleep 1; changed "stopped a lola started by hand"
+fi
+if [ -x /usr/local/bin/lola ] && [ -f /etc/systemd/system/lola.service ]; then
+  systemctl enable -q lola
+  [ -n "${LOLA_BIN:-}" ] && restart=yes
+  if [ "$restart" = yes ] || ! systemctl is-active -q lola; then
+    systemctl restart lola; changed "lola (re)started"
+  else ok "lola running"; fi
+fi
+
+step "done"
+systemctl --no-pager --lines=0 status lola 2>/dev/null | head -3 || true

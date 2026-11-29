@@ -1,0 +1,41 @@
+# Release build: push a tag like v0.2.0 and a GitHub release with the Pi binary appears.
+# Installing it: download lola-aarch64.tar.gz to the laptop, unpack, then
+#   deploy/provision.sh pi@<pi> lola
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Pi build and GitHub release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - run: pip install cargo-zigbuild
+      - name: Check the tag matches Cargo.toml
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+      - run: cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36
+      - name: Package
+        run: |
+          mkdir -p dist/lola
+          cp target/aarch64-unknown-linux-gnu/release/lola dist/lola/
+          cp -r deploy dist/lola/
+          cp README.md dist/lola/
+          tar -C dist -czf lola-aarch64.tar.gz lola
+          sha256sum lola-aarch64.tar.gz > lola-aarch64.tar.gz.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" lola-aarch64.tar.gz lola-aarch64.tar.gz.sha256 \
+            --title "lola $GITHUB_REF_NAME" --generate-notes

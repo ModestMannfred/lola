@@ -1,0 +1,42 @@
+# Tests on every push and pull request, plus a Pi build to check that it cross-compiles.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (clippy, unit, smoke with mpv)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: mpv for the smoke tests
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends mpv
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  build-pi:
+    name: Pi build (aarch64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: pip install cargo-zigbuild
+      - run: cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.36
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lola-aarch64
+          path: target/aarch64-unknown-linux-gnu/release/lola
+          retention-days: 14
