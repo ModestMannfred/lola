@@ -97,6 +97,24 @@ for u in bluetooth.service udisks2.service NetworkManager-wait-online.service \
   else ok "$u off"; fi
 done
 
+step "persistent system log (survives power-off; Pi OS keeps it in RAM only)"
+# To read afterwards what happened before a crash or power loss: journalctl -b -1 -u lola
+# Overrides /usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf (90 sorts later).
+f=/etc/systemd/journald.conf.d/90-lola-persistent.conf
+conf='[Journal]
+Storage=persistent
+SystemMaxUse=50M
+SyncIntervalSec=30s'
+if [ "$(cat "$f" 2>/dev/null)" != "$conf" ]; then
+  install -d /etc/systemd/journald.conf.d
+  printf '%s\n' "$conf" > "$f"; chmod 644 "$f"
+  install -d -m 2755 -g systemd-journal /var/log/journal
+  systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true
+  systemctl restart systemd-journald
+  journalctl --flush >/dev/null 2>&1 || true
+  changed "$f"
+else ok "$f"; fi
+
 step "lola binary"
 if [ -n "${LOLA_BIN:-}" ] && [ -f "$LOLA_BIN" ]; then
   install -m 755 "$LOLA_BIN" /usr/local/bin/lola; rm -f "$LOLA_BIN"

@@ -20,7 +20,11 @@ What `setup-pi.sh` does:
 7. Off: cloud-init (only needed for Imager's first boot), bluetooth, udisks2 (no automounter),
    NetworkManager-wait-online (lola's watchdog handles a missing network), apt-daily timers
    (no package updates at party boot; update through this script).
-8. Installs the lola binary; installs and enables `lola.service`; restarts lola only if the
+8. Persistent system log: `/etc/systemd/journald.conf.d/90-lola-persistent.conf` with
+   `Storage=persistent`, `SystemMaxUse=50M`, `SyncIntervalSec=30s`. Pi OS keeps the journal in RAM
+   only (`40-rpi-volatile-storage.conf`), so after a crash or power loss nothing was left to read.
+   Now: `journalctl -b -1 -u lola` shows the previous boot (verified across a reboot).
+9. Installs the lola binary; installs and enables `lola.service`; restarts lola only if the
    binary or unit changed. Stops a lola that was started by hand.
 
 lola's state (`~pi/.local/state/lola`: hotspot password, admin PIN and tokens) and the songs
