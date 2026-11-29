@@ -99,8 +99,12 @@ license permitting that is confirmed.
   (library songs first in YouTube search) is still open there.
 - **Milestone 4 done:** `docs/milestone4.md`. Wi-Fi manager and hotspot fallback; polkit rule
   for `pi` installed by hand on the Pi.
-- **Next:** usability round for the web page (tabs; library songs first in YouTube search),
-  then **milestone 5** (provisioning script, systemd unit, release workflow).
+- **Web page usability round done:** `docs/web-ui.md` (tabs; library songs first in YouTube
+  search; lockout with admin PIN against party sabotage).
+- lola's state lives in `~/.local/state/lola/` on the Pi: `hotspot-password`, `admin-pin`,
+  `admin-tokens` (all 0600). Never print them; the owner reads the PIN on the Pi. Reprovisioning
+  must keep this directory.
+- **Next: milestone 5** (provisioning script, systemd unit, release workflow). Plug Ethernet in.
 - The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
   `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
   (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in
@@ -128,6 +132,22 @@ license permitting that is confirmed.
 3. yt-dlp search, download and self-update; Deno or alternative runtime in /opt.
 4. Wi-Fi manager and AP fallback watchdog.
 5. Provisioning script, systemd unit, and a release workflow.
+
+## Backlog (owner's wishes, after milestone 5 unless reprioritised)
+- **Own background image** for the idle screen (QR overlay on top). Upload via the Setup tab
+  (admin) or a file in the state directory. Open: also between songs?
+- **Kamikaze karaoke mode** (like a random-song adder). Open, to clarify with the owner: random
+  song for whoever taps (title hidden until it starts?), random singer from recent names, or
+  random songs when the queue runs empty.
+- **Address or small QR code over running songs**, unobtrusive. Same ASS overlay technique as the
+  idle screen, small and semi-transparent in a corner; for CD+G (4:3) the QR fits into the black
+  side bars on the 16:9 LCD.
+- **Random score after each song** (owner liked pikaraoke's; write our own, share no code).
+  pikaraoke's felt "abnormally negative" despite curving up to ~77, so ours gets an explicit,
+  generous distribution and a test that samples it ~100,000 times and checks mean, median,
+  share below 60 and share of perfect scores against targets the owner sets (proposal: mean
+  78–82, ≤5 % below 60, 2–3 % perfect 100, hard floor). Shown with a short comment on screen.
+- From earlier rounds: swap LCD ↔ TV without restart (HDMI hotplug); later maybe LCD and TV at once.
 
 ## Acceptance checks (independent of the developer)
 - 10 cold boots in a row, each reaching the QR code on the TV with zero failed starts;

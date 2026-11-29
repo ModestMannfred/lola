@@ -2,31 +2,29 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>lola</title>
 <style>
   :root {
     --bg: #14111a; --card: #221d2b; --line: #352d42; --text: #f2eef7; --dim: #a89fb5;
-    --accent: #ff5fa2; --accent-text: #1a0d14; --ok: #5fd39a;
+    --accent: #ff5fa2; --accent-text: #1a0d14; --ok: #5fd39a; --bad: #ff8a8a;
+    --nav-h: 3.6rem;
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 40rem; margin: 0 auto; padding: 1rem; }
-  h1 { font-size: 1.6rem; margin: 0 0 .75rem; letter-spacing: .02em; }
-  h1 span { color: var(--accent); }
+  main { max-width: 40rem; margin: 0 auto; padding: .75rem 1rem;
+         padding-bottom: calc(var(--nav-h) + 1.5rem + env(safe-area-inset-bottom, 0px)); }
   h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: var(--dim);
-       margin: 1.5rem 0 .5rem; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; }
-  .np-title { font-size: 1.15rem; font-weight: 600; }
-  .np-singer, .muted { color: var(--dim); }
-  .bar { height: .35rem; background: var(--line); border-radius: 1rem; margin: .75rem 0; overflow: hidden; }
-  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .5s linear; }
+       margin: 1.25rem 0 .5rem; }
+  h2:first-child { margin-top: .5rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: .75rem 1rem; }
+  .muted { color: var(--dim); }
   .row { display: flex; gap: .5rem; align-items: center; }
   .row > .grow { flex: 1; min-width: 0; }
   button { font: inherit; border: 0; border-radius: .5rem; padding: .55rem .9rem; cursor: pointer;
-           background: var(--line); color: var(--text); }
+           background: var(--line); color: var(--text); white-space: nowrap; }
   button.primary { background: var(--accent); color: var(--accent-text); font-weight: 600; }
   button:disabled { opacity: .4; cursor: default; }
   input { font: inherit; width: 100%; padding: .65rem .8rem; border-radius: .5rem;
@@ -38,120 +36,194 @@
   .title { overflow: hidden; text-overflow: ellipsis; }
   .tag { font-size: .7rem; color: var(--dim); border: 1px solid var(--line); border-radius: .3rem;
          padding: 0 .3rem; margin-left: .3rem; vertical-align: middle; }
-  .toast { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%);
-           background: var(--ok); color: #08140e; padding: .5rem 1rem; border-radius: .5rem;
-           font-weight: 600; opacity: 0; transition: opacity .2s; pointer-events: none; }
-  .toast.show { opacity: 1; }
-  .join { display: flex; gap: 1rem; align-items: center; }
-  .join img { width: 7rem; height: 7rem; background: #fff; border-radius: .4rem; padding: .3rem; }
-  .err { color: #ff8a8a; }
-  .vol { margin-top: .75rem; }
-  .tabs { display: flex; gap: .4rem; margin-bottom: .5rem; }
-  .tabs button { flex: 1; }
-  .tabs button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
-  .mini { height: .25rem; margin: .35rem 0 0; }
-  .ok { color: var(--ok); } .bad { color: #ff8a8a; }
-  .net-form { display: flex; gap: .5rem; margin-top: .5rem; }
+  .err { color: var(--bad); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
   .note { font-size: .85rem; color: var(--dim); margin: .5rem 0 0; }
   pre { white-space: pre-wrap; font-size: .8rem; color: var(--dim); margin: .5rem 0 0; }
+  [hidden] { display: none !important; }
+
+  /* Now playing: always visible at the top. */
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg);
+           padding: .6rem 1rem .5rem; border-bottom: 1px solid var(--line);
+           padding-top: calc(.6rem + env(safe-area-inset-top, 0px)); }
+  header .inner { max-width: 40rem; margin: 0 auto; }
+  .np-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .np-sub { color: var(--dim); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .logo { font-weight: 700; letter-spacing: .02em; margin-right: .25rem; }
+  .logo span { color: var(--accent); }
+  .bar { height: .3rem; background: var(--line); border-radius: 1rem; margin: .45rem 0; overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .5s linear; }
+  .mini { height: .25rem; margin: .35rem 0 0; }
   .vol input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
-  .vol .pct { width: 3rem; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
-  .vol button { width: 2.6rem; padding: .45rem 0; }
+  .vol .pct { width: 2.8rem; text-align: right; color: var(--dim); font-size: .85rem;
+              font-variant-numeric: tabular-nums; }
+  .vol button { width: 2.4rem; padding: .3rem 0; }
+  header .ctl button { padding: .45rem .75rem; }
+
+  /* Tabs: a bar at the bottom, in thumb reach. */
+  nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; background: var(--card);
+        border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  nav .inner { max-width: 40rem; margin: 0 auto; display: flex; }
+  nav button { flex: 1; height: var(--nav-h); background: none; border-radius: 0; color: var(--dim);
+               font-weight: 600; }
+  nav button.on { color: var(--accent); box-shadow: inset 0 3px 0 var(--accent); }
+  .badge { display: inline-block; min-width: 1.3rem; padding: 0 .35rem; margin-left: .3rem;
+           border-radius: 1rem; background: var(--accent); color: var(--accent-text); font-size: .75rem; }
+
+  .seg { display: flex; gap: .4rem; margin: .6rem 0 .5rem; }
+  .seg button { flex: 1; }
+  .seg button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .net-form { display: flex; gap: .5rem; margin-top: .5rem; }
+  .join { display: flex; gap: 1rem; align-items: center; }
+  .join img { width: 7rem; height: 7rem; background: #fff; border-radius: .4rem; padding: .3rem; }
+  .toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 1rem + env(safe-area-inset-bottom, 0px));
+           transform: translateX(-50%); z-index: 3; background: var(--ok); color: #08140e;
+           padding: .5rem 1rem; border-radius: .5rem; font-weight: 600; opacity: 0;
+           transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  .toast.show { opacity: 1; }
+  button.confirm { background: var(--bad); color: #1a0808; font-weight: 600; }
+  .admin-tag { font-size: .7rem; color: var(--accent); border: 1px solid var(--accent);
+               border-radius: .3rem; padding: 0 .3rem; margin-left: .3rem; vertical-align: middle; }
 </style>
 </head>
 <body>
-<main>
-  <h1>lo<span>la</span></h1>
 
-  <div class="card" id="np">
-    <div class="np-title" id="np-title">Nothing playing</div>
-    <div class="np-singer" id="np-singer">Pick a song below</div>
-    <div class="bar"><div id="np-bar"></div></div>
+<header>
+  <div class="inner">
     <div class="row">
-      <span class="muted grow" id="np-time"></span>
-      <button id="btn-pause" disabled>Pause</button>
-      <button id="btn-skip" disabled>Skip</button>
+      <div class="grow">
+        <div class="np-title"><span class="logo">lo<span>la</span></span><span class="admin-tag" id="admin-tag" hidden>admin</span> <span id="np-title">Nothing playing</span></div>
+        <div class="np-sub" id="np-sub">Pick a song in Songs</div>
+      </div>
+      <div class="row ctl">
+        <button id="btn-pause" hidden>Pause</button>
+        <button id="btn-skip" hidden>Skip</button>
+      </div>
     </div>
-    <div class="row vol">
+    <div class="bar"><div id="np-bar"></div></div>
+    <div class="row vol" id="vol-row" hidden>
       <button id="vol-down" aria-label="Quieter">−</button>
       <input id="vol" class="grow" type="range" min="0" max="100" step="1" aria-label="Volume">
       <button id="vol-up" aria-label="Louder">+</button>
       <span class="pct" id="vol-pct"></span>
     </div>
+    <div class="err" id="error"></div>
   </div>
+</header>
 
-  <h2>Your name</h2>
-  <input id="singer" placeholder="Who is singing?" maxlength="40" autocomplete="name">
-
-  <h2>Find a song <span id="count" class="muted"></span></h2>
-  <div class="tabs">
-    <button id="tab-lib" class="on">Library</button>
-    <button id="tab-yt">YouTube</button>
-  </div>
-  <div class="row">
-    <input id="q" class="grow" type="search" placeholder="Artist or title" autocomplete="off">
-    <button id="btn-yt-search" class="primary" hidden>Search</button>
-  </div>
-  <ul id="results" class="card" style="margin-top:.5rem"></ul>
-
-  <div id="dl-box" hidden>
-    <h2>Downloads</h2>
-    <ul id="downloads" class="card"></ul>
-  </div>
-
-  <h2>Up next</h2>
-  <ul id="queue" class="card"><li class="muted">The queue is empty</li></ul>
-
-  <h2>Invite</h2>
-  <div class="card join">
-    <img src="/qr.svg" alt="QR code to open this page">
-    <div>
-      <div>Scan to join</div>
-      <div class="muted" id="url"></div>
-      <button id="btn-rescan" style="margin-top:.75rem">Rescan songs</button>
+<main>
+  <!-- Songs -->
+  <section id="page-songs">
+    <h2>Singing as</h2>
+    <input id="singer" placeholder="Your name" maxlength="40" autocomplete="name">
+    <div class="seg">
+      <button id="src-lib" class="on">Library</button>
+      <button id="src-yt">YouTube</button>
     </div>
-  </div>
-  <div id="wifi-box" hidden>
-    <h2>Wi-Fi</h2>
+    <div class="row">
+      <input id="q" class="grow" type="search" autocomplete="off">
+      <button id="btn-yt-search" class="primary" hidden>Search</button>
+    </div>
+    <div id="results"></div>
+  </section>
+
+  <!-- Queue -->
+  <section id="page-queue" hidden>
+    <div id="dl-box" hidden>
+      <h2>Downloading</h2>
+      <ul id="downloads" class="card"></ul>
+    </div>
+    <h2>Up next</h2>
+    <ul id="queue" class="card"></ul>
+  </section>
+
+  <!-- Setup -->
+  <section id="page-setup" hidden>
+    <h2>Invite</h2>
+    <div class="card join">
+      <img src="/qr.svg" alt="QR code to open this page">
+      <div>
+        <div>Scan to join</div>
+        <div class="muted" id="url"></div>
+      </div>
+    </div>
+
+    <h2>Admin</h2>
+    <div class="card" id="admin-locked">
+      <div class="row">
+        <input id="pin" class="grow" type="password" inputmode="numeric" placeholder="Admin PIN" autocomplete="off">
+        <button id="btn-unlock" class="primary">Unlock</button>
+      </div>
+      <p class="note">Wi-Fi, updates, volume and skipping other people's songs are for the admin.</p>
+    </div>
+    <div class="card" id="admin-unlocked" hidden>
+      <div class="row">
+        <span class="grow ok">This phone is unlocked</span>
+        <button id="btn-lock">Lock this phone</button>
+      </div>
+      <div class="row" style="margin-top:.6rem">
+        <input id="new-pin" class="grow" type="password" inputmode="numeric" placeholder="New PIN (4–8 digits)" autocomplete="off">
+        <button id="btn-set-pin">Change PIN</button>
+      </div>
+    </div>
+
+    <div id="admin-only" hidden>
+    <div id="wifi-box" hidden>
+      <h2>Wi-Fi</h2>
+      <div class="card">
+        <div class="row">
+          <span class="grow" id="wifi-status">…</span>
+          <button id="btn-wifi-scan">Scan</button>
+          <button id="btn-hotspot">Hotspot</button>
+        </div>
+        <div class="err" id="wifi-error"></div>
+        <ul id="wifi-nets"></ul>
+        <p class="note">Switching networks or the hotspot drops every phone's connection to lola
+          for a moment. Afterwards, join the same Wi-Fi as lola and scan the QR code on the screen again.</p>
+        <div id="wifi-known-box" hidden>
+          <h2>Saved networks</h2>
+          <ul id="wifi-known"></ul>
+        </div>
+      </div>
+    </div>
+
+    <h2>YouTube</h2>
     <div class="card">
       <div class="row">
-        <span class="grow" id="wifi-status">…</span>
-        <button id="btn-wifi-scan">Scan</button>
-        <button id="btn-hotspot">Hotspot</button>
+        <span class="grow" id="yt-health">…</span>
+        <button id="btn-yt-check">Check</button>
+        <button id="btn-yt-update">Update</button>
       </div>
-      <div class="err" id="wifi-error"></div>
-      <ul id="wifi-nets"></ul>
-      <p class="note">Switching networks or the hotspot drops every phone's connection to lola
-        for a moment. Afterwards, join the same Wi-Fi as lola and scan the QR code on the screen again.</p>
-      <div id="wifi-known-box" hidden>
-        <h2>Saved networks</h2>
-        <ul id="wifi-known"></ul>
-      </div>
+      <div class="muted" id="yt-versions"></div>
+      <pre id="yt-report" hidden></pre>
     </div>
-  </div>
 
-  <h2>YouTube</h2>
-  <div class="card">
-    <div class="row">
-      <span class="grow" id="yt-health">…</span>
-      <button id="btn-yt-check">Check</button>
-      <button id="btn-yt-update">Update</button>
+    <h2>Library</h2>
+    <div class="card row">
+      <span class="grow" id="lib-count"></span>
+      <button id="btn-rescan">Rescan songs</button>
     </div>
-    <div class="muted" id="yt-versions"></div>
-    <pre id="yt-report" hidden></pre>
-  </div>
-  <p class="err" id="error"></p>
+    </div>
+  </section>
 </main>
+
+<nav>
+  <div class="inner">
+    <button id="tab-songs" data-page="songs">Songs</button>
+    <button id="tab-queue" data-page="queue">Queue<span class="badge" id="queue-badge" hidden></span></button>
+    <button id="tab-setup" data-page="setup">Setup</button>
+  </div>
+</nav>
 <div class="toast" id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const singer = $("singer");
-try { singer.value = localStorage.getItem("lola.singer") || ""; } catch (e) {}
-singer.addEventListener("input", () => {
-  try { localStorage.setItem("lola.singer", singer.value); } catch (e) {}
-});
+const store = {
+  get(k) { try { return localStorage.getItem("lola." + k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem("lola." + k, v); } catch (e) {} },
+};
 
+// ---- helpers ------------------------------------------------------------------------
 function fmt(t) {
   if (t == null || !isFinite(t)) return "";
   t = Math.floor(t);
@@ -163,7 +235,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove("show"), 1800);
+  toast.t = setTimeout(() => el.classList.remove("show"), 2000);
 }
 
 async function api(method, path, body) {
@@ -206,46 +278,240 @@ function btn(label, cls, onclick) {
   return b;
 }
 
+// Two-tap confirmation: the first tap arms the button for 3 s, the second one acts.
+function confirmTap(button, question, action) {
+  if (button.dataset.armed) {
+    delete button.dataset.armed;
+    button.classList.remove("confirm");
+    button.textContent = button.dataset.label;
+    clearTimeout(button.armTimer);
+    return action();
+  }
+  button.dataset.label = button.textContent;
+  button.dataset.armed = "1";
+  button.textContent = question;
+  button.classList.add("confirm");
+  button.armTimer = setTimeout(() => {
+    delete button.dataset.armed;
+    button.classList.remove("confirm");
+    button.textContent = button.dataset.label;
+  }, 3000);
+}
+
+function heading(text) {
+  const h = document.createElement("h2");
+  h.textContent = text;
+  return h;
+}
+
+function card(items) {
+  const ul = document.createElement("ul");
+  ul.className = "card";
+  ul.append(...items);
+  return ul;
+}
+
+// ---- tabs ---------------------------------------------------------------------------
+function showPage(name) {
+  for (const p of ["songs", "queue", "setup"]) {
+    $("page-" + p).hidden = p !== name;
+    $("tab-" + p).classList.toggle("on", p === name);
+  }
+  store.set("tab", name);
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll("nav button").forEach(b =>
+  b.addEventListener("click", () => showPage(b.dataset.page)));
+
+// ---- singer -------------------------------------------------------------------------
+const singer = $("singer");
+singer.value = store.get("singer") || "";
+singer.addEventListener("input", () => store.set("singer", singer.value));
+
+async function enqueue(songId, title) {
+  try {
+    await api("POST", "/api/queue", { song_id: songId, singer: singer.value });
+    toast("Added: " + title);
+    refresh();
+  } catch (e) { toast("Failed: " + e.message); }
+}
+
+// ---- state --------------------------------------------------------------------------
+let songCount = 0, isAdmin = false;
 async function refresh() {
   try {
     const s = await api("GET", "/api/state");
     const p = s.player;
+    isAdmin = !!(s.me && s.me.admin);
+    $("admin-tag").hidden = !isAdmin;
+    $("admin-locked").hidden = isAdmin;
+    $("admin-unlocked").hidden = !isAdmin;
+    $("admin-only").hidden = !isAdmin;
+    $("vol-row").hidden = !isAdmin;
     $("error").textContent = p.mpv_running ? "" : "Player is not running";
-    $("count").textContent = "(" + s.songs + ")";
+    songCount = s.songs;
+    $("lib-count").textContent = s.songs + " songs";
     $("url").textContent = s.url;
+    if (!$("q").value && mode === "lib") showLibraryHint();
+
     if (p.now_playing) {
       $("np-title").textContent = p.now_playing.title;
-      $("np-singer").textContent = p.now_playing.singer || "";
-      $("np-time").textContent = fmt(p.position) + (p.duration ? " / " + fmt(p.duration) : "");
+      const time = fmt(p.position) + (p.duration ? " / " + fmt(p.duration) : "");
+      $("np-sub").textContent = [p.now_playing.singer, time].filter(Boolean).join(" · ");
       $("np-bar").style.width = p.duration ? (100 * (p.position || 0) / p.duration) + "%" : "0";
-      $("btn-pause").textContent = p.paused ? "Resume" : "Pause";
+      if (!$("btn-pause").dataset.armed) $("btn-pause").textContent = p.paused ? "Resume" : "Pause";
+      $("btn-pause").dataset.paused = p.paused ? "1" : "";
     } else {
       $("np-title").textContent = "Nothing playing";
-      $("np-singer").textContent = "Pick a song below";
-      $("np-time").textContent = "";
+      $("np-sub").textContent = p.queue.length ? "Starting…" : "Pick a song in Songs";
       $("np-bar").style.width = "0";
-      $("btn-pause").textContent = "Pause";
     }
-    $("btn-pause").disabled = $("btn-skip").disabled = !p.now_playing;
+    // Skip and pause: only on the song this phone added, or for the admin.
+    const mayControl = !!p.now_playing && (p.now_playing.mine || isAdmin);
+    $("btn-pause").hidden = $("btn-skip").hidden = !mayControl;
     if (!volBusy) showVolume(p.volume);
 
+    renderQueue(p.queue, s.youtube);
     renderYouTube(s.youtube);
     renderWifi(s.wifi);
-
-    const q = $("queue");
-    q.replaceChildren();
-    if (!p.queue.length) q.append(li("The queue is empty", null, null)), q.firstChild.classList.add("muted");
-    p.queue.forEach((it, i) => {
-      q.append(li((i + 1) + ". " + it.title, it.singer, btn("✕", "", async () => {
-        await api("DELETE", "/api/queue/" + it.id);
-        refresh();
-      })));
-    });
   } catch (e) {
     $("error").textContent = "Cannot reach lola: " + e.message;
   }
 }
 
+// The queue is redrawn every 2 s, so the armed "Remove?" state lives here, not in the button.
+let armedRemove = null, armedTimer = null, lastQueue = [], lastYt = null;
+function renderQueue(queue, yt) {
+  lastQueue = queue;
+  lastYt = yt;
+  const active = yt ? yt.jobs.filter(j => j.state === "waiting" || j.state === "downloading").length : 0;
+  const n = queue.length + active;
+  $("queue-badge").hidden = !n;
+  $("queue-badge").textContent = n;
+
+  const q = $("queue");
+  q.replaceChildren();
+  if (!queue.length) {
+    const empty = li("The queue is empty", null, null);
+    empty.classList.add("muted");
+    q.append(empty);
+  }
+  queue.forEach((it, i) => {
+    const who = [it.singer, it.mine ? "you" : ""].filter(Boolean).join(" · ");
+    const armed = armedRemove === it.id;
+    const remove = (it.mine || isAdmin) ? btn(armed ? "Remove?" : "✕", armed ? "confirm" : "", async () => {
+      clearTimeout(armedTimer);
+      if (armedRemove !== it.id) {
+        armedRemove = it.id;
+        armedTimer = setTimeout(() => { armedRemove = null; renderQueue(lastQueue, lastYt); }, 3000);
+        return renderQueue(lastQueue, lastYt);
+      }
+      armedRemove = null;
+      try { await api("DELETE", "/api/queue/" + it.id); } catch (e) { toast("Failed: " + e.message); }
+      refresh();
+    }) : null;
+    q.append(li((i + 1) + ". " + it.title, who, remove));
+  });
+}
+
+// ---- songs: library and YouTube -----------------------------------------------------
+let mode = "lib", searchSeq = 0, typingTimer;
+function setMode(m) {
+  mode = m;
+  $("src-lib").classList.toggle("on", m === "lib");
+  $("src-yt").classList.toggle("on", m === "yt");
+  $("btn-yt-search").hidden = m !== "yt";
+  $("q").placeholder = m === "yt" ? "Search YouTube (karaoke is added)" : "Artist or title";
+  store.set("source", m);
+  searchSeq++;
+  $("results").replaceChildren();
+  if (m === "lib") librarySearch();
+}
+$("src-lib").addEventListener("click", () => setMode("lib"));
+$("src-yt").addEventListener("click", () => setMode("yt"));
+
+function showLibraryHint() {
+  $("results").replaceChildren(card([li("Type to search " + songCount + " songs", null, null)]));
+  $("results").firstChild.firstChild.classList.add("muted");
+}
+
+function libraryItem(s) {
+  const item = li(s.title, null, btn("Add", "primary", () => enqueue(s.id, s.title)));
+  if (s.kind !== "video") {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = "CDG";
+    item.querySelector(".title").append(tag);
+  }
+  return item;
+}
+
+async function librarySearch() {
+  const q = $("q").value.trim();
+  const seq = ++searchSeq;
+  if (!q) return showLibraryHint();
+  try {
+    const r = await api("GET", "/api/songs?limit=50&q=" + encodeURIComponent(q));
+    if (seq !== searchSeq) return;
+    const items = r.songs.map(libraryItem);
+    if (!items.length) items.push(li("No songs found", "Try YouTube", null));
+    if (r.more) items.push(li("More songs match — type more to narrow down", null, null));
+    $("results").replaceChildren(card(items));
+  } catch (e) {
+    $("error").textContent = "Search failed: " + e.message;
+  }
+}
+
+// YouTube search shows matching library songs first: no download needed for those.
+async function ytSearch() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const seq = ++searchSeq;
+  const res = $("results");
+  const local = await api("GET", "/api/songs?limit=5&q=" + encodeURIComponent(q)).catch(() => ({ songs: [] }));
+  if (seq !== searchSeq) return;
+  const localBlock = local.songs.length ? [heading("In your library"), card(local.songs.map(libraryItem))] : [];
+  res.replaceChildren(...localBlock, heading("On YouTube"), card([li("Searching…", null, null)]));
+  try {
+    const r = await api("GET", "/api/youtube/search?q=" + encodeURIComponent(q));
+    if (seq !== searchSeq) return;
+    // Videos already downloaded go first.
+    const results = r.results.slice().sort((a, b) => (b.song_id ? 1 : 0) - (a.song_id ? 1 : 0));
+    const items = results.map(v => {
+      const sub = [v.channel, v.duration ? fmt(v.duration) : ""].filter(Boolean).join(" · ");
+      if (v.song_id) {
+        const item = li(v.title, (sub ? sub + " · " : "") + "in your library",
+                        btn("Add", "primary", () => enqueue(v.song_id, v.title)));
+        return item;
+      }
+      return li(v.title, sub, btn("Get", "primary", async ev => {
+        ev.target.disabled = true;
+        try {
+          const out = await api("POST", "/api/youtube/download",
+                                { video_id: v.video_id, title: v.title, singer: singer.value, enqueue: true });
+          toast(out && out.downloaded === false ? "Added: " + v.title : "Downloading — see Queue");
+          refresh();
+        } catch (e) { toast("Failed: " + e.message); ev.target.disabled = false; }
+      }));
+    });
+    if (!items.length) items.push(li("Nothing found", null, null));
+    res.replaceChildren(...localBlock, heading("On YouTube"), card(items));
+  } catch (e) {
+    if (seq === searchSeq) {
+      res.replaceChildren(...localBlock, heading("On YouTube"), card([li("YouTube search failed", e.message, null)]));
+    }
+  }
+}
+
+$("q").addEventListener("input", () => {
+  if (mode !== "lib") return;
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(librarySearch, 200);
+});
+$("q").addEventListener("keydown", e => { if (e.key === "Enter" && mode === "yt") ytSearch(); });
+$("btn-yt-search").addEventListener("click", ytSearch);
+
+// ---- YouTube status and downloads ---------------------------------------------------
 function renderYouTube(y) {
   if (!y) return;
   const h = y.health, el = $("yt-health");
@@ -277,8 +543,14 @@ function renderYouTube(y) {
     ul.append(item);
   });
 }
+$("btn-yt-check").addEventListener("click", async () => { await api("POST", "/api/youtube/check"); refresh(); });
+$("btn-yt-update").addEventListener("click", async () => {
+  await api("POST", "/api/youtube/update");
+  toast("Updating yt-dlp and Deno…");
+  refresh();
+});
 
-// ---- Wi-Fi ------------------------------------------------------------------------
+// ---- Wi-Fi --------------------------------------------------------------------------
 let wifiNetsKey = "", wifiKnownKey = "", openNet = null, lastWifi = null;
 function renderWifi(w, force) {
   lastWifi = w;
@@ -286,7 +558,7 @@ function renderWifi(w, force) {
   if (!w || w.mode === "unavailable") return;
   const st = {
     client: "Connected to " + (w.ssid || "?") + (w.signal != null ? " (" + w.signal + " %)" : ""),
-    hotspot: "Hotspot \u201c" + w.hotspot_ssid + "\u201d · password " + w.hotspot_password,
+    hotspot: "Hotspot “" + w.hotspot_ssid + "” · password " + w.hotspot_password,
     disconnected: "Not connected",
   }[w.mode] || w.mode;
   $("wifi-status").textContent = w.busy ? w.busy.charAt(0).toUpperCase() + w.busy.slice(1) + "…" : st;
@@ -366,97 +638,43 @@ $("btn-hotspot").addEventListener("click", async () => {
   refresh();
 });
 
-// Search mode: the local library (live, as you type) or YouTube (on Enter / button).
-let mode = "lib";
-function setMode(m) {
-  mode = m;
-  $("tab-lib").classList.toggle("on", m === "lib");
-  $("tab-yt").classList.toggle("on", m === "yt");
-  $("btn-yt-search").hidden = m !== "yt";
-  $("q").placeholder = m === "yt" ? "Search YouTube (karaoke is added)" : "Artist or title";
-  $("results").replaceChildren();
-  if (m === "lib") search();
-}
-$("tab-lib").addEventListener("click", () => setMode("lib"));
-$("tab-yt").addEventListener("click", () => setMode("yt"));
-
-function dur(t) { return t ? fmt(t) : ""; }
-
-async function ytSearch() {
-  const q = $("q").value.trim();
-  if (!q) return;
-  const seq = ++searchSeq;
-  const ul = $("results");
-  ul.replaceChildren(li("Searching YouTube…", null, null));
-  try {
-    const r = await api("GET", "/api/youtube/search?q=" + encodeURIComponent(q));
-    if (seq !== searchSeq || mode !== "yt") return;
-    ul.replaceChildren();
-    r.results.forEach(v => {
-      const sub = [v.channel, dur(v.duration)].filter(Boolean).join(" · ");
-      const local = v.song_id;
-      ul.append(li(v.title, sub, btn(local ? "Add" : "Get", "primary", async ev => {
-        ev.target.disabled = true;
-        try {
-          if (local) {
-            await api("POST", "/api/queue", { song_id: local, singer: singer.value });
-            toast("Added: " + v.title);
-          } else {
-            await api("POST", "/api/youtube/download",
-                      { video_id: v.video_id, title: v.title, singer: singer.value, enqueue: true });
-            toast("Downloading — queued when done");
-          }
-          refresh();
-        } catch (e) { toast("Failed: " + e.message); ev.target.disabled = false; }
-      })));
-    });
-    if (!r.results.length) ul.append(li("Nothing found", null, null));
-  } catch (e) {
-    if (seq === searchSeq) ul.replaceChildren(li("YouTube search failed", e.message, null));
-  }
-}
-$("btn-yt-search").addEventListener("click", ytSearch);
-$("q").addEventListener("keydown", e => { if (e.key === "Enter" && mode === "yt") ytSearch(); });
-$("btn-yt-check").addEventListener("click", async () => { await api("POST", "/api/youtube/check"); refresh(); });
-$("btn-yt-update").addEventListener("click", async () => {
-  await api("POST", "/api/youtube/update");
-  toast("Updating yt-dlp and Deno…");
+// ---- now playing controls and volume ------------------------------------------------
+async function control(path) {
+  try { await api("POST", path); } catch (e) { toast("Failed: " + e.message); }
   refresh();
+}
+$("btn-skip").addEventListener("click", ev => confirmTap(ev.target, "Really skip?", () => control("/api/skip")));
+$("btn-pause").addEventListener("click", ev => {
+  // Resuming needs no confirmation; pausing does.
+  if ($("btn-pause").dataset.paused && !ev.target.dataset.armed) return control("/api/pause");
+  confirmTap(ev.target, "Really pause?", () => control("/api/pause"));
 });
 
-let searchSeq = 0;
-async function search() {
-  const seq = ++searchSeq;
-  const q = $("q").value;
+// ---- admin --------------------------------------------------------------------------
+async function unlock() {
   try {
-    const r = await api("GET", "/api/songs?limit=50&q=" + encodeURIComponent(q));
-    if (seq !== searchSeq) return;
-    const ul = $("results");
-    ul.replaceChildren();
-    r.songs.forEach(s => {
-      const item = li(s.title, null, btn("Add", "primary", async () => {
-        try {
-          await api("POST", "/api/queue", { song_id: s.id, singer: singer.value });
-          toast("Added: " + s.title);
-          refresh();
-        } catch (e) { toast("Failed: " + e.message); }
-      }));
-      if (s.kind !== "video") {
-        const tag = document.createElement("span");
-        tag.className = "tag";
-        tag.textContent = "CDG";
-        item.querySelector(".title").append(tag);
-      }
-      ul.append(item);
-    });
-    if (!r.songs.length) ul.append(li("No songs found", null, null));
-    if (r.more) ul.append(li("More songs match — type more to narrow down", null, null));
-  } catch (e) {
-    $("error").textContent = "Search failed: " + e.message;
-  }
+    await api("POST", "/api/admin/login", { pin: $("pin").value });
+    $("pin").value = "";
+    toast("Unlocked");
+  } catch (e) { toast(e.message); }
+  refresh();
 }
+$("btn-unlock").addEventListener("click", unlock);
+$("pin").addEventListener("keydown", e => { if (e.key === "Enter") unlock(); });
+$("btn-lock").addEventListener("click", async () => {
+  await api("POST", "/api/admin/logout");
+  toast("Locked");
+  refresh();
+});
+$("btn-set-pin").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/admin/pin", { pin: $("new-pin").value });
+    $("new-pin").value = "";
+    toast("PIN changed");
+  } catch (e) { toast("Failed: " + e.message); }
+});
 
-// Volume: the slider follows the server unless the user is moving it.
+// The slider follows the server unless the user is moving it.
 let volBusy = false, volTimer;
 function showVolume(v) {
   $("vol").value = Math.round(v);
@@ -485,20 +703,16 @@ $("vol").addEventListener("input", () => setVolume(+$("vol").value));
 $("vol-down").addEventListener("click", () => setVolume(+$("vol").value - 10));
 $("vol-up").addEventListener("click", () => setVolume(+$("vol").value + 10));
 
-let timer;
-$("q").addEventListener("input", () => {
-  if (mode !== "lib") return;
-  clearTimeout(timer); timer = setTimeout(search, 200);
-});
-$("btn-skip").addEventListener("click", async () => { await api("POST", "/api/skip"); refresh(); });
-$("btn-pause").addEventListener("click", async () => { await api("POST", "/api/pause"); refresh(); });
 $("btn-rescan").addEventListener("click", async () => {
   const r = await api("POST", "/api/rescan");
   toast(r.songs + " songs");
-  search(); refresh();
+  refresh();
+  if (mode === "lib") librarySearch();
 });
 
-search();
+// ---- start --------------------------------------------------------------------------
+showPage(["songs", "queue", "setup"].includes(store.get("tab")) ? store.get("tab") : "songs");
+setMode(store.get("source") === "yt" ? "yt" : "lib");
 refresh();
 setInterval(refresh, 2000);
 </script>

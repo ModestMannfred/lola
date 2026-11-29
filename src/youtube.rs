@@ -75,6 +75,9 @@ pub struct Job {
     pub singer: String,
     /// Add to the queue when finished.
     pub enqueue: bool,
+    /// Anonymous id of the phone that asked (never sent to clients).
+    #[serde(skip)]
+    pub owner: String,
     pub state: JobState,
     pub percent: f64,
     pub error: Option<String>,
@@ -98,8 +101,8 @@ pub struct SearchResult {
     pub duration: Option<f64>,
 }
 
-/// Called after a successful download: (file path, singer, enqueue).
-pub type OnDownloaded = Arc<dyn Fn(PathBuf, String, bool) + Send + Sync>;
+/// Called after a successful download: (file path, singer, owner, enqueue).
+pub type OnDownloaded = Arc<dyn Fn(PathBuf, String, String, bool) + Send + Sync>;
 /// Called whenever the status shown on the idle screen may have changed.
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -159,7 +162,14 @@ impl YouTube {
         let _ = self.tx.send(Work::Check);
     }
 
-    pub fn download(&self, video_id: String, title: String, singer: String, enqueue: bool) -> Result<u64> {
+    pub fn download(
+        &self,
+        video_id: String,
+        title: String,
+        singer: String,
+        owner: String,
+        enqueue: bool,
+    ) -> Result<u64> {
         if !crate::library::is_youtube_id(&video_id) {
             bail!("not a YouTube video id: {video_id:?}");
         }
@@ -175,6 +185,7 @@ impl YouTube {
                 title,
                 singer,
                 enqueue,
+                owner,
                 state: JobState::Waiting,
                 percent: 0.0,
                 error: None,
@@ -283,7 +294,7 @@ impl Worker {
                     j.state = JobState::Done;
                     j.percent = 100.0;
                 });
-                (self.on_downloaded)(path, job.singer.clone(), job.enqueue);
+                (self.on_downloaded)(path, job.singer.clone(), job.owner.clone(), job.enqueue);
             }
             Err(e) => {
                 warn!("download of {} failed: {e:#}", job.video_id);

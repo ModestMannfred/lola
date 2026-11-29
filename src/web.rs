@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth::{Auth, LoginError, Who, forbidden};
 use crate::library::Library;
 use crate::player::{Cmd, Player};
 use crate::wifi::Wifi;
@@ -18,6 +19,7 @@ use crate::youtube::YouTube;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub auth: Arc<Auth>,
     pub library: Arc<RwLock<Library>>,
     pub songs_dir: PathBuf,
     pub player: Player,
@@ -46,6 +48,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/wifi/connect", post(wifi_connect))
         .route("/api/wifi/forget", post(wifi_forget))
         .route("/api/wifi/hotspot", post(wifi_hotspot))
+        .route("/api/admin/login", post(admin_login))
+        .route("/api/admin/logout", post(admin_logout))
+        .route("/api/admin/pin", post(admin_pin))
+        .layer(axum::middleware::from_fn(crate::auth::client_cookie))
         .with_state(state)
 }
 
@@ -63,11 +69,29 @@ async fn qr(State(st): State<AppState>) -> Response {
     }
 }
 
-async fn get_state(State(st): State<AppState>) -> Json<serde_json::Value> {
+/// True if `owner` is this phone.
+fn mine(owner: &str, who: &Who) -> bool {
+    !owner.is_empty() && owner == who.client
+}
+
+async fn get_state(State(st): State<AppState>, who: Who) -> Json<serde_json::Value> {
     let snap = st.player.snapshot();
     let songs = st.library.read().unwrap().len();
-    Json(json!({ "player": snap, "songs": songs, "url": (st.url)(), "youtube": st.youtube.status(),
-                 "wifi": st.wifi.status() }))
+    // Mark this phone's own songs ("mine"); owner ids themselves never leave the server.
+    let mut player = serde_json::to_value(&snap).unwrap_or_default();
+    if let (Some(np), Some(item)) = (player["now_playing"].as_object_mut(), &snap.now_playing) {
+        np.insert("mine".into(), json!(mine(&item.owner, &who)));
+    }
+    if let Some(q) = player["queue"].as_array_mut() {
+        for (v, item) in q.iter_mut().zip(&snap.queue) {
+            v["mine"] = json!(mine(&item.owner, &who));
+        }
+    }
+    // Wi-Fi details (saved networks, hotspot password) only for the admin.
+    let w = st.wifi.status();
+    let wifi = if who.admin { json!(w) } else { json!({ "mode": w.mode }) };
+    Json(json!({ "player": player, "songs": songs, "url": (st.url)(), "youtube": st.youtube.status(),
+                 "wifi": wifi, "me": { "admin": who.admin } }))
 }
 
 #[derive(Deserialize)]
@@ -92,31 +116,57 @@ struct EnqueueBody {
     singer: String,
 }
 
-async fn enqueue(State(st): State<AppState>, Json(b): Json<EnqueueBody>) -> Response {
+async fn enqueue(State(st): State<AppState>, who: Who, Json(b): Json<EnqueueBody>) -> Response {
     let song = st.library.read().unwrap().get(&b.song_id).cloned();
     match song {
         Some(song) => {
             let singer: String = b.singer.trim().chars().take(40).collect();
-            st.player.send(Cmd::Enqueue { song, singer });
+            st.player.send(Cmd::Enqueue { song, singer, owner: who.client });
             StatusCode::NO_CONTENT.into_response()
         }
         None => (StatusCode::NOT_FOUND, "no such song").into_response(),
     }
 }
 
-async fn remove(State(st): State<AppState>, Path(id): Path<u64>) -> StatusCode {
+async fn remove(State(st): State<AppState>, who: Who, Path(id): Path<u64>) -> Response {
+    let snap = st.player.snapshot();
+    let Some(item) = snap.queue.iter().find(|i| i.id == id) else {
+        return StatusCode::NO_CONTENT.into_response(); // already gone
+    };
+    if !who.admin && !mine(&item.owner, &who) {
+        return forbidden("only the phone that added this song (or the admin) can remove it");
+    }
     st.player.send(Cmd::Remove(id));
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
-async fn skip(State(st): State<AppState>) -> StatusCode {
+/// Skip and pause: the phone that added the current song, or the admin.
+#[allow(clippy::result_large_err)] // the Err is the HTTP response itself
+fn may_control_current(st: &AppState, who: &Who) -> Result<(), Response> {
+    if who.admin {
+        return Ok(());
+    }
+    match st.player.snapshot().now_playing {
+        Some(item) if mine(&item.owner, who) => Ok(()),
+        Some(_) => Err(forbidden("only the singer's phone (or the admin) can do that")),
+        None => Ok(()), // nothing playing: harmless
+    }
+}
+
+async fn skip(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = may_control_current(&st, &who) {
+        return r;
+    }
     st.player.send(Cmd::Skip);
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
-async fn pause(State(st): State<AppState>) -> StatusCode {
+async fn pause(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = may_control_current(&st, &who) {
+        return r;
+    }
     st.player.send(Cmd::TogglePause);
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(Deserialize)]
@@ -124,12 +174,15 @@ struct VolumeBody {
     volume: f64,
 }
 
-async fn volume(State(st): State<AppState>, Json(b): Json<VolumeBody>) -> StatusCode {
+async fn volume(State(st): State<AppState>, who: Who, Json(b): Json<VolumeBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     if !b.volume.is_finite() {
-        return StatusCode::BAD_REQUEST;
+        return StatusCode::BAD_REQUEST.into_response();
     }
     st.player.send(Cmd::SetVolume(b.volume));
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(Deserialize)]
@@ -172,30 +225,36 @@ fn yes() -> bool {
     true
 }
 
-async fn yt_download(State(st): State<AppState>, Json(b): Json<YtDownloadBody>) -> Response {
+async fn yt_download(State(st): State<AppState>, who: Who, Json(b): Json<YtDownloadBody>) -> Response {
     let singer: String = b.singer.trim().chars().take(40).collect();
     // Already downloaded earlier: just queue it.
     let existing = st.library.read().unwrap().by_youtube_id(&b.video_id).cloned();
     if let Some(song) = existing {
         if b.enqueue {
-            st.player.send(Cmd::Enqueue { song, singer });
+            st.player.send(Cmd::Enqueue { song, singer, owner: who.client });
         }
         return Json(json!({ "queued": true, "downloaded": false })).into_response();
     }
-    match st.youtube.download(b.video_id, b.title, singer, b.enqueue) {
+    match st.youtube.download(b.video_id, b.title, singer, who.client, b.enqueue) {
         Ok(job) => Json(json!({ "job": job, "downloaded": true })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
 }
 
-async fn yt_update(State(st): State<AppState>) -> StatusCode {
+async fn yt_update(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     st.youtube.update();
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
-async fn yt_check(State(st): State<AppState>) -> StatusCode {
+async fn yt_check(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     st.youtube.check();
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
 fn wifi_result(r: anyhow::Result<()>) -> Response {
@@ -205,7 +264,10 @@ fn wifi_result(r: anyhow::Result<()>) -> Response {
     }
 }
 
-async fn wifi_scan(State(st): State<AppState>) -> Response {
+async fn wifi_scan(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     wifi_result(st.wifi.scan().await)
 }
 
@@ -216,7 +278,10 @@ struct WifiConnectBody {
     password: Option<String>,
 }
 
-async fn wifi_connect(State(st): State<AppState>, Json(b): Json<WifiConnectBody>) -> Response {
+async fn wifi_connect(State(st): State<AppState>, who: Who, Json(b): Json<WifiConnectBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     let password = b.password.filter(|p| !p.is_empty());
     // The phone loses its connection when lola leaves the hotspot, so answer first.
     let wifi = st.wifi.clone();
@@ -233,7 +298,10 @@ struct WifiForgetBody {
     uuid: String,
 }
 
-async fn wifi_forget(State(st): State<AppState>, Json(b): Json<WifiForgetBody>) -> Response {
+async fn wifi_forget(State(st): State<AppState>, who: Who, Json(b): Json<WifiForgetBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     wifi_result(st.wifi.forget(b.uuid).await)
 }
 
@@ -242,7 +310,10 @@ struct WifiHotspotBody {
     on: bool,
 }
 
-async fn wifi_hotspot(State(st): State<AppState>, Json(b): Json<WifiHotspotBody>) -> Response {
+async fn wifi_hotspot(State(st): State<AppState>, who: Who, Json(b): Json<WifiHotspotBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     let wifi = st.wifi.clone();
     tokio::spawn(async move {
         if let Err(e) = wifi.hotspot(b.on).await {
@@ -252,7 +323,10 @@ async fn wifi_hotspot(State(st): State<AppState>, Json(b): Json<WifiHotspotBody>
     StatusCode::ACCEPTED.into_response()
 }
 
-async fn rescan(State(st): State<AppState>) -> Response {
+async fn rescan(State(st): State<AppState>, who: Who) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
     let dir = st.songs_dir.clone();
     match tokio::task::spawn_blocking(move || Library::scan(&dir)).await {
         Ok(Ok(lib)) => {
@@ -263,5 +337,40 @@ async fn rescan(State(st): State<AppState>) -> Response {
         }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    pin: String,
+}
+
+async fn admin_login(State(st): State<AppState>, Json(b): Json<PinBody>) -> Response {
+    match st.auth.login(&b.pin) {
+        Ok(token) => {
+            ([(header::SET_COOKIE, crate::auth::admin_cookie(&token))], StatusCode::NO_CONTENT).into_response()
+        }
+        Err(LoginError::Wrong) => forbidden("wrong PIN"),
+        Err(LoginError::TooMany) => {
+            (StatusCode::TOO_MANY_REQUESTS, "too many wrong PINs, try again in a minute").into_response()
+        }
+        Err(LoginError::Internal) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn admin_logout(State(st): State<AppState>, who: Who) -> Response {
+    if let Some(t) = &who.token {
+        st.auth.logout(t);
+    }
+    ([(header::SET_COOKIE, crate::auth::clear_admin_cookie())], StatusCode::NO_CONTENT).into_response()
+}
+
+async fn admin_pin(State(st): State<AppState>, who: Who, Json(b): Json<PinBody>) -> Response {
+    if let Err(r) = who.require_admin() {
+        return r;
+    }
+    match st.auth.set_pin(b.pin.trim()) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
     }
 }

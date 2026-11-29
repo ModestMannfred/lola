@@ -1,5 +1,6 @@
 //! lola — a headless karaoke machine for the Raspberry Pi.
 
+mod auth;
 mod idle;
 mod library;
 mod mpv;
@@ -69,9 +70,12 @@ struct Args {
     /// Start the hotspot after this many seconds without a known Wi-Fi.
     #[arg(long, default_value_t = 60)]
     hotspot_after: u64,
-    /// Directory for lola's own state (hotspot password). Default: ~/.local/state/lola
+    /// Directory for lola's own state (hotspot password, admin PIN). Default: ~/.local/state/lola
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Treat requests from the Pi itself (localhost) as admin.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    localhost_admin: bool,
 }
 
 #[tokio::main]
@@ -134,7 +138,7 @@ async fn main() -> Result<()> {
     // After a download: rescan the library, then queue the new song if asked to.
     let on_downloaded: youtube::OnDownloaded = {
         let (library, player, dir) = (library.clone(), player.clone(), args.songs.clone());
-        Arc::new(move |path, singer, enqueue| {
+        Arc::new(move |path, singer, owner, enqueue| {
             let (library, player, dir) = (library.clone(), player.clone(), dir.clone());
             tokio::spawn(async move {
                 match tokio::task::spawn_blocking(move || library::Library::scan(&dir)).await {
@@ -143,7 +147,7 @@ async fn main() -> Result<()> {
                         *library.write().unwrap() = lib;
                         player.send(player::Cmd::RefreshIdle);
                         match song {
-                            Some(song) if enqueue => player.send(player::Cmd::Enqueue { song, singer }),
+                            Some(song) if enqueue => player.send(player::Cmd::Enqueue { song, singer, owner }),
                             Some(_) => {}
                             None => tracing::warn!("downloaded file not in library: {}", path.display()),
                         }
@@ -190,7 +194,9 @@ async fn main() -> Result<()> {
         });
     }
 
+    let auth = auth::Auth::load(&state_dir, args.localhost_admin).context("admin PIN")?;
     let app = web::router(web::AppState {
+        auth,
         library,
         songs_dir: args.songs.clone(),
         player,
@@ -202,7 +208,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("listening on {}:{}", args.bind, args.port))?;
     info!("web UI at {}", url());
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("SIGTERM handler");

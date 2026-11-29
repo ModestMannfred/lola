@@ -212,6 +212,123 @@ echo "PROGRESS 100.0%"
 exit 0
 "#;
 
+/// Lockout: guests may only skip/pause/remove their own songs; volume and setup need the
+/// admin PIN. Runs with localhost *not* counting as admin, so the test is a "guest".
+#[test]
+fn guests_cannot_sabotage() {
+    let dir = tempfile::tempdir().unwrap();
+    let songs = dir.path().join("songs");
+    std::fs::create_dir(&songs).unwrap();
+    write_song(&songs, "Alice Song", 30);
+    write_song(&songs, "Bob Song", 30);
+    let state = dir.path().join("state");
+
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let sock = dir.path().join("mpv.sock");
+    let _lola = Lola(
+        Command::new(env!("CARGO_BIN_EXE_lola"))
+            .args(["--songs", songs.to_str().unwrap(), "--bind", "127.0.0.1"])
+            .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
+            .args(["--state-dir", state.to_str().unwrap(), "--localhost-admin", "false"])
+            .arg("--mpv-output=--vo=null --ao=null")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start lola"),
+    );
+    wait_for("lola up", || http(port, "GET", "/api/state", None).ok());
+
+    // Two phones: each gets its own anonymous cookie on the first request.
+    let alice = Phone::new(port);
+    let bob = Phone::new(port);
+    assert_ne!(alice.cookie, bob.cookie);
+    let st = alice.req("GET", "/api/state", None);
+    assert_eq!(st.0, 200);
+    assert_eq!(st.1["me"]["admin"], false);
+    assert!(st.1["wifi"].get("known").is_none(), "guests get no Wi-Fi details");
+
+    assert_eq!(alice.req("POST", "/api/queue", Some(json!({"song_id": "Alice Song.cdg", "singer": "Alice"}))).0, 204);
+    assert_eq!(bob.req("POST", "/api/queue", Some(json!({"song_id": "Bob Song.cdg", "singer": "Bob"}))).0, 204);
+    wait_for("Alice playing", || {
+        let s = alice.req("GET", "/api/state", None).1;
+        (s["player"]["now_playing"]["singer"] == "Alice").then_some(())
+    });
+    let a = alice.req("GET", "/api/state", None).1;
+    let b = bob.req("GET", "/api/state", None).1;
+    assert_eq!(a["player"]["now_playing"]["mine"], true);
+    assert_eq!(b["player"]["now_playing"]["mine"], false);
+    assert_eq!(b["player"]["queue"][0]["mine"], true);
+    assert_eq!(a["player"]["queue"][0]["mine"], false);
+    assert!(!a.to_string().contains(&alice.cookie[12..]), "client ids must never be sent back");
+
+    // Bob, the saboteur: everything on Alice's song and the admin controls is refused.
+    assert_eq!(bob.req("POST", "/api/skip", None).0, 403);
+    assert_eq!(bob.req("POST", "/api/pause", None).0, 403);
+    assert_eq!(bob.req("POST", "/api/volume", Some(json!({"volume": 0}))).0, 403);
+    assert_eq!(bob.req("POST", "/api/rescan", None).0, 403);
+    assert_eq!(bob.req("POST", "/api/wifi/hotspot", Some(json!({"on": true}))).0, 403);
+    assert_eq!(bob.req("POST", "/api/youtube/update", None).0, 403);
+    let bob_item = b["player"]["queue"][0]["id"].as_u64().unwrap();
+    assert_eq!(alice.req("DELETE", &format!("/api/queue/{bob_item}"), None).0, 403);
+    // Alice may pause her own song.
+    assert_eq!(alice.req("POST", "/api/pause", None).0, 204);
+
+    // Admin: wrong PIN refused, right PIN unlocks Bob's phone for everything.
+    assert_eq!(bob.req("POST", "/api/admin/login", Some(json!({"pin": "99999999"}))).0, 403);
+    let pin = std::fs::read_to_string(state.join("admin-pin")).unwrap();
+    let (code, _, set) = bob.raw("POST", "/api/admin/login", Some(json!({"pin": pin})));
+    assert_eq!(code, 204);
+    let admin_cookie = set.iter().find(|c| c.starts_with("lola_admin=")).expect("admin cookie").clone();
+    let boss = Phone { port, cookie: format!("{}; {}", bob.cookie, admin_cookie.split(';').next().unwrap()) };
+    assert_eq!(boss.req("GET", "/api/state", None).1["me"]["admin"], true);
+    assert_eq!(boss.req("POST", "/api/volume", Some(json!({"volume": 40}))).0, 204);
+    assert_eq!(boss.req("POST", "/api/skip", None).0, 204);
+    assert_eq!(boss.req("POST", "/api/admin/logout", None).0, 204);
+    assert_eq!(boss.req("POST", "/api/volume", Some(json!({"volume": 40}))).0, 403);
+}
+
+/// A phone: a cookie jar of one.
+struct Phone {
+    port: u16,
+    cookie: String,
+}
+
+impl Phone {
+    fn new(port: u16) -> Phone {
+        let (_, _, set) = Phone { port, cookie: String::new() }.raw("GET", "/api/state", None);
+        let c = set.iter().find(|c| c.starts_with("lola_client=")).expect("client cookie");
+        Phone { port, cookie: c.split(';').next().unwrap().to_string() }
+    }
+
+    fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let (code, json, _) = self.raw(method, path, body);
+        (code, json)
+    }
+
+    fn raw(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value, Vec<String>) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: {}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.cookie,
+            body.len()
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let code = resp.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let (head, content) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+        let cookies = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v.trim().to_string())
+            .collect();
+        (code, serde_json::from_str(content).unwrap_or(Value::Null), cookies)
+    }
+}
+
 fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {

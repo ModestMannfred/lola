@@ -29,6 +29,9 @@ pub struct Item {
     pub singer: String,
     #[serde(skip)]
     pub song: Song,
+    /// Anonymous id of the phone that added it (never sent to clients).
+    #[serde(skip)]
+    pub owner: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -66,7 +69,7 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn enqueue(&mut self, song: Song, singer: String) -> Action {
+    pub fn enqueue(&mut self, song: Song, singer: String, owner: String) -> Action {
         self.next_id += 1;
         self.queue.push_back(Item {
             id: self.next_id,
@@ -74,6 +77,7 @@ impl Core {
             title: song.title.clone(),
             singer,
             song,
+            owner,
         });
         if self.current.is_none() { self.advance() } else { Action::Nothing }
     }
@@ -145,7 +149,7 @@ impl Core {
 }
 
 pub enum Cmd {
-    Enqueue { song: Song, singer: String },
+    Enqueue { song: Song, singer: String, owner: String },
     Remove(u64),
     Skip,
     TogglePause,
@@ -288,9 +292,9 @@ impl Actor {
 
     async fn handle_cmd(&mut self, mpv: &Mpv, cmd: Cmd) {
         match cmd {
-            Cmd::Enqueue { song, singer } => {
+            Cmd::Enqueue { song, singer, owner } => {
                 info!("queued {:?} for {:?}", song.title, singer);
-                let action = self.core.enqueue(song, singer);
+                let action = self.core.enqueue(song, singer, owner);
                 self.apply(mpv, action).await;
             }
             Cmd::Remove(id) => {
@@ -527,8 +531,8 @@ mod tests {
     #[test]
     fn plays_queue_in_order() {
         let mut c = Core::default();
-        assert_eq!(loaded(c.enqueue(song("a.mp4"), "Ann".into())), "a.mp4");
-        assert_eq!(c.enqueue(song("b.mp4"), "Bob".into()), Action::Nothing);
+        assert_eq!(loaded(c.enqueue(song("a.mp4"), "Ann".into(), String::new())), "a.mp4");
+        assert_eq!(c.enqueue(song("b.mp4"), "Bob".into(), String::new()), Action::Nothing);
         c.on_start_file(1);
         assert_eq!(loaded(c.on_end_file(Some(1), "eof")), "b.mp4");
         c.on_start_file(2);
@@ -539,9 +543,9 @@ mod tests {
     #[test]
     fn stale_end_file_does_not_skip_twice() {
         let mut c = Core::default();
-        c.enqueue(song("a.mp4"), String::new());
-        c.enqueue(song("b.mp4"), String::new());
-        c.enqueue(song("c.mp4"), String::new());
+        c.enqueue(song("a.mp4"), String::new(), String::new());
+        c.enqueue(song("b.mp4"), String::new(), String::new());
+        c.enqueue(song("c.mp4"), String::new(), String::new());
         c.on_start_file(1);
         // User skips; mpv's "a ended" arrives after the skip was issued.
         assert_eq!(loaded(c.skip()), "b.mp4");
@@ -555,7 +559,7 @@ mod tests {
     fn rapid_skips_only_track_the_last_load() {
         let mut c = Core::default();
         for s in ["a.mp4", "b.mp4", "c.mp4"] {
-            c.enqueue(song(s), String::new());
+            c.enqueue(song(s), String::new(), String::new());
         }
         c.skip(); // -> b (pending 2 loads: a, b)
         c.on_start_file(1); // a starts: not current
@@ -568,8 +572,8 @@ mod tests {
     fn remove_and_skip_when_idle() {
         let mut c = Core::default();
         assert_eq!(c.skip(), Action::Nothing);
-        c.enqueue(song("a.mp4"), String::new());
-        c.enqueue(song("b.mp4"), String::new());
+        c.enqueue(song("a.mp4"), String::new(), String::new());
+        c.enqueue(song("b.mp4"), String::new(), String::new());
         assert!(c.remove(2));
         assert!(!c.remove(2));
         c.on_start_file(1);
