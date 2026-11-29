@@ -97,7 +97,10 @@ license permitting that is confirmed.
 - **Milestone 3 done:** `docs/milestone3.md`. yt-dlp and Deno in `/opt/lola` (owned by `pi`);
   YouTube search, download, update button and health check on the idle screen. A usability round
   (library songs first in YouTube search) is still open there.
-- **Next: milestone 4** (Wi-Fi manager, hotspot fallback). Plug Ethernet back in first.
+- **Milestone 4 done:** `docs/milestone4.md`. Wi-Fi manager and hotspot fallback; polkit rule
+  for `pi` installed by hand on the Pi.
+- **Next:** usability round for the web page (tabs; library songs first in YouTube search),
+  then **milestone 5** (provisioning script, systemd unit, release workflow).
 - The Pi runs the **new SD card**: Pi OS Lite 64-bit (trixie), hostname `lola`,
   `192.168.0.100` on Ethernet, SSH key login, passwordless sudo
   (`/etc/sudoers.d/010_pi-nopasswd`), mpv + ffmpeg installed, test songs in

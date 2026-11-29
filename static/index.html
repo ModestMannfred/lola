@@ -51,6 +51,8 @@
   .tabs button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
   .mini { height: .25rem; margin: .35rem 0 0; }
   .ok { color: var(--ok); } .bad { color: #ff8a8a; }
+  .net-form { display: flex; gap: .5rem; margin-top: .5rem; }
+  .note { font-size: .85rem; color: var(--dim); margin: .5rem 0 0; }
   pre { white-space: pre-wrap; font-size: .8rem; color: var(--dim); margin: .5rem 0 0; }
   .vol input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
   .vol .pct { width: 3rem; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -109,6 +111,25 @@
       <button id="btn-rescan" style="margin-top:.75rem">Rescan songs</button>
     </div>
   </div>
+  <div id="wifi-box" hidden>
+    <h2>Wi-Fi</h2>
+    <div class="card">
+      <div class="row">
+        <span class="grow" id="wifi-status">…</span>
+        <button id="btn-wifi-scan">Scan</button>
+        <button id="btn-hotspot">Hotspot</button>
+      </div>
+      <div class="err" id="wifi-error"></div>
+      <ul id="wifi-nets"></ul>
+      <p class="note">Switching networks or the hotspot drops every phone's connection to lola
+        for a moment. Afterwards, join the same Wi-Fi as lola and scan the QR code on the screen again.</p>
+      <div id="wifi-known-box" hidden>
+        <h2>Saved networks</h2>
+        <ul id="wifi-known"></ul>
+      </div>
+    </div>
+  </div>
+
   <h2>YouTube</h2>
   <div class="card">
     <div class="row">
@@ -153,7 +174,8 @@ async function api(method, path, body) {
   }
   const r = await fetch(path, opts);
   if (!r.ok) throw new Error(await r.text() || r.statusText);
-  return r.status === 204 ? null : r.json();
+  const text = await r.text();  // 202/204 have no body
+  return text ? JSON.parse(text) : null;
 }
 
 function li(text, sub, button) {
@@ -208,6 +230,7 @@ async function refresh() {
     if (!volBusy) showVolume(p.volume);
 
     renderYouTube(s.youtube);
+    renderWifi(s.wifi);
 
     const q = $("queue");
     q.replaceChildren();
@@ -254,6 +277,94 @@ function renderYouTube(y) {
     ul.append(item);
   });
 }
+
+// ---- Wi-Fi ------------------------------------------------------------------------
+let wifiNetsKey = "", wifiKnownKey = "", openNet = null, lastWifi = null;
+function renderWifi(w, force) {
+  lastWifi = w;
+  $("wifi-box").hidden = !w || w.mode === "unavailable";
+  if (!w || w.mode === "unavailable") return;
+  const st = {
+    client: "Connected to " + (w.ssid || "?") + (w.signal != null ? " (" + w.signal + " %)" : ""),
+    hotspot: "Hotspot \u201c" + w.hotspot_ssid + "\u201d · password " + w.hotspot_password,
+    disconnected: "Not connected",
+  }[w.mode] || w.mode;
+  $("wifi-status").textContent = w.busy ? w.busy.charAt(0).toUpperCase() + w.busy.slice(1) + "…" : st;
+  $("wifi-error").textContent = w.last_error || "";
+  $("btn-wifi-scan").disabled = !!w.busy || w.mode === "hotspot";
+  $("btn-hotspot").disabled = !!w.busy;
+  $("btn-hotspot").textContent = w.mode === "hotspot" ? "Leave hotspot" : "Hotspot";
+  $("btn-hotspot").dataset.on = w.mode === "hotspot" ? "1" : "";
+
+  // Don't rebuild the list while someone types a password into it (unless asked to).
+  const key = JSON.stringify(w.networks) + "|" + openNet;
+  const typing = document.activeElement && document.activeElement.tagName === "INPUT"
+                 && $("wifi-nets").contains(document.activeElement);
+  if (force || (key !== wifiNetsKey && !typing)) {
+    wifiNetsKey = key;
+    const ul = $("wifi-nets");
+    ul.replaceChildren();
+    w.networks.forEach(n => {
+      const sub = n.signal + " %" + (n.secure ? " · secured" : " · open") + (n.known ? " · saved" : "");
+      const label = n.in_use ? "Connected" : "Connect";
+      const item = li(n.ssid, sub, btn(label, n.in_use ? "" : "primary", () => {
+        if (n.in_use) return;
+        if (n.known || !n.secure) return wifiConnect(n.ssid, null);
+        openNet = openNet === n.ssid ? null : n.ssid;
+        renderWifi(lastWifi, true);
+      }));
+      if (n.in_use) item.querySelector("button").disabled = true;
+      ul.append(item);
+      if (openNet === n.ssid) {
+        const form = document.createElement("li");
+        form.className = "net-form";
+        const pw = document.createElement("input");
+        pw.type = "password";
+        pw.placeholder = "Password for " + n.ssid;
+        pw.autocomplete = "off";
+        pw.addEventListener("keydown", e => { if (e.key === "Enter") wifiConnect(n.ssid, pw.value); });
+        form.append(pw, btn("Join", "primary", () => wifiConnect(n.ssid, pw.value)));
+        ul.append(form);
+        pw.focus();
+      }
+    });
+  }
+  const kkey = JSON.stringify(w.known);
+  if (kkey !== wifiKnownKey) {
+    wifiKnownKey = kkey;
+    $("wifi-known-box").hidden = !w.known.length;
+    const ul = $("wifi-known");
+    ul.replaceChildren();
+    w.known.forEach(k => ul.append(li(k.name, null, btn("Forget", "", async () => {
+      try { await api("POST", "/api/wifi/forget", { uuid: k.uuid }); toast("Forgotten: " + k.name); }
+      catch (e) { toast("Failed: " + e.message); }
+      refresh();
+    }))));
+  }
+}
+
+async function wifiConnect(ssid, password) {
+  openNet = null;
+  wifiNetsKey = "";
+  try {
+    await api("POST", "/api/wifi/connect", { ssid, password });
+    toast("Connecting to " + ssid + "…");
+  } catch (e) { toast("Failed: " + e.message); }
+  refresh();
+}
+$("btn-wifi-scan").addEventListener("click", async () => {
+  $("btn-wifi-scan").disabled = true;
+  try { await api("POST", "/api/wifi/scan"); } catch (e) { toast("Scan failed: " + e.message); }
+  refresh();
+});
+$("btn-hotspot").addEventListener("click", async () => {
+  const on = !$("btn-hotspot").dataset.on;
+  try {
+    await api("POST", "/api/wifi/hotspot", { on });
+    toast(on ? "Starting hotspot…" : "Leaving hotspot…");
+  } catch (e) { toast("Failed: " + e.message); }
+  refresh();
+});
 
 // Search mode: the local library (live, as you type) or YouTube (on Enter / button).
 let mode = "lib";

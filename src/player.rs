@@ -178,6 +178,8 @@ pub struct Config {
     pub url: Arc<dyn Fn() -> String + Send + Sync>,
     /// Status line for the idle screen (YouTube health).
     pub status: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Hotspot SSID and password while in hotspot mode (second QR code on the idle screen).
+    pub join: Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>,
     /// Software volume at start, 0–100 %.
     pub volume: f64,
 }
@@ -397,7 +399,13 @@ impl Actor {
         let w = dim(mpv.get("osd-width").await).unwrap_or(1280.0);
         let h = dim(mpv.get("osd-height").await).unwrap_or(720.0);
         let songs = self.cfg.library.read().unwrap().len();
-        let data = idle::ass(&(self.cfg.url)(), songs, &(self.cfg.status)(), w, h);
+        let info = idle::Idle {
+            url: (self.cfg.url)(),
+            songs,
+            status: (self.cfg.status)(),
+            join: (self.cfg.join)(),
+        };
+        let data = idle::ass(&info, w, h);
         let cmd = json!({"name": "osd-overlay", "id": 1, "format": "ass-events",
                          "data": data, "res_x": w as i64, "res_y": h as i64});
         if let Err(e) = mpv.named(cmd).await {

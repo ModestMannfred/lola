@@ -13,6 +13,7 @@ use serde_json::json;
 
 use crate::library::Library;
 use crate::player::{Cmd, Player};
+use crate::wifi::Wifi;
 use crate::youtube::YouTube;
 
 #[derive(Clone)]
@@ -21,6 +22,7 @@ pub struct AppState {
     pub songs_dir: PathBuf,
     pub player: Player,
     pub youtube: YouTube,
+    pub wifi: Wifi,
     pub url: Arc<dyn Fn() -> String + Send + Sync>,
 }
 
@@ -40,6 +42,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/youtube/download", post(yt_download))
         .route("/api/youtube/update", post(yt_update))
         .route("/api/youtube/check", post(yt_check))
+        .route("/api/wifi/scan", post(wifi_scan))
+        .route("/api/wifi/connect", post(wifi_connect))
+        .route("/api/wifi/forget", post(wifi_forget))
+        .route("/api/wifi/hotspot", post(wifi_hotspot))
         .with_state(state)
 }
 
@@ -60,7 +66,8 @@ async fn qr(State(st): State<AppState>) -> Response {
 async fn get_state(State(st): State<AppState>) -> Json<serde_json::Value> {
     let snap = st.player.snapshot();
     let songs = st.library.read().unwrap().len();
-    Json(json!({ "player": snap, "songs": songs, "url": (st.url)(), "youtube": st.youtube.status() }))
+    Json(json!({ "player": snap, "songs": songs, "url": (st.url)(), "youtube": st.youtube.status(),
+                 "wifi": st.wifi.status() }))
 }
 
 #[derive(Deserialize)]
@@ -189,6 +196,60 @@ async fn yt_update(State(st): State<AppState>) -> StatusCode {
 async fn yt_check(State(st): State<AppState>) -> StatusCode {
     st.youtube.check();
     StatusCode::NO_CONTENT
+}
+
+fn wifi_result(r: anyhow::Result<()>) -> Response {
+    match r {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+    }
+}
+
+async fn wifi_scan(State(st): State<AppState>) -> Response {
+    wifi_result(st.wifi.scan().await)
+}
+
+#[derive(Deserialize)]
+struct WifiConnectBody {
+    ssid: String,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+async fn wifi_connect(State(st): State<AppState>, Json(b): Json<WifiConnectBody>) -> Response {
+    let password = b.password.filter(|p| !p.is_empty());
+    // The phone loses its connection when lola leaves the hotspot, so answer first.
+    let wifi = st.wifi.clone();
+    tokio::spawn(async move {
+        if let Err(e) = wifi.connect(b.ssid, password).await {
+            tracing::warn!("Wi-Fi connect: {e:#}");
+        }
+    });
+    StatusCode::ACCEPTED.into_response()
+}
+
+#[derive(Deserialize)]
+struct WifiForgetBody {
+    uuid: String,
+}
+
+async fn wifi_forget(State(st): State<AppState>, Json(b): Json<WifiForgetBody>) -> Response {
+    wifi_result(st.wifi.forget(b.uuid).await)
+}
+
+#[derive(Deserialize)]
+struct WifiHotspotBody {
+    on: bool,
+}
+
+async fn wifi_hotspot(State(st): State<AppState>, Json(b): Json<WifiHotspotBody>) -> Response {
+    let wifi = st.wifi.clone();
+    tokio::spawn(async move {
+        if let Err(e) = wifi.hotspot(b.on).await {
+            tracing::warn!("Wi-Fi hotspot: {e:#}");
+        }
+    });
+    StatusCode::ACCEPTED.into_response()
 }
 
 async fn rescan(State(st): State<AppState>) -> Response {

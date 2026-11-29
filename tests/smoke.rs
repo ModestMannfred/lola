@@ -48,6 +48,7 @@ fn queue_plays_and_skips() {
             .args(["--port", &port.to_string(), "--public-url", "http://lola.test/"])
             .args(["--mpv-socket", sock.to_str().unwrap()])
             .arg("--mpv-output=--vo=null --ao=null")
+            .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
             .stdout(Stdio::null())
             .spawn()
             .expect("start lola"),
@@ -141,6 +142,7 @@ fn youtube_download_is_queued() {
             .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
             .args(["--ytdlp", ytdlp.to_str().unwrap(), "--deno", deno.to_str().unwrap()])
             .arg("--mpv-output=--vo=null --ao=null")
+            .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
             .stdout(Stdio::null())
             .spawn()
             .expect("start lola"),

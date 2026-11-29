@@ -6,6 +6,7 @@ mod mpv;
 mod net;
 mod player;
 mod web;
+mod wifi;
 mod youtube;
 
 use std::path::PathBuf;
@@ -59,6 +60,18 @@ struct Args {
     /// Update yt-dlp and Deno every N hours (0 = only from the web page).
     #[arg(long, default_value_t = 0)]
     update_hours: u64,
+    /// Wi-Fi interface managed by lola (management is off if it doesn't exist).
+    #[arg(long, default_value = "wlan0")]
+    wifi_iface: String,
+    /// Name of lola's setup hotspot.
+    #[arg(long, default_value = "lola")]
+    hotspot_ssid: String,
+    /// Start the hotspot after this many seconds without a known Wi-Fi.
+    #[arg(long, default_value_t = 60)]
+    hotspot_after: u64,
+    /// Directory for lola's own state (hotspot password). Default: ~/.local/state/lola
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -77,7 +90,15 @@ async fn main() -> Result<()> {
     let url: Arc<dyn Fn() -> String + Send + Sync> =
         Arc::new(move || net::public_url(public_url.as_deref(), port));
 
-    // The player shows YouTube's health on the idle screen; YouTube is created after the player.
+    let state_dir = args.state_dir.clone().unwrap_or_else(|| {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/state/lola")
+    });
+
+    // Wi-Fi and YouTube are created after the player but shown on its idle screen.
+    let wifi_cell: Arc<OnceLock<wifi::Wifi>> = Arc::default();
+    let cell = wifi_cell.clone();
+    let join: Arc<dyn Fn() -> Option<(String, String)> + Send + Sync> =
+        Arc::new(move || cell.get().and_then(|w| w.hotspot_join()));
     let youtube_cell: Arc<OnceLock<youtube::YouTube>> = Arc::default();
     let cell = youtube_cell.clone();
     let status: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
@@ -91,8 +112,24 @@ async fn main() -> Result<()> {
         library: library.clone(),
         url: url.clone(),
         status,
+        join,
         volume: args.volume.clamp(0.0, 100.0),
     });
+
+    let wifi = wifi::Wifi::start(
+        wifi::Config {
+            iface: args.wifi_iface.clone(),
+            hotspot_ssid: args.hotspot_ssid.clone(),
+            hotspot_password: wifi::hotspot_password(&state_dir.join("hotspot-password"))
+                .context("hotspot password")?,
+            fallback: std::time::Duration::from_secs(args.hotspot_after),
+        },
+        {
+            let player = player.clone();
+            Arc::new(move || player.send(player::Cmd::RefreshIdle))
+        },
+    );
+    let _ = wifi_cell.set(wifi.clone());
 
     // After a download: rescan the library, then queue the new song if asked to.
     let on_downloaded: youtube::OnDownloaded = {
@@ -139,7 +176,8 @@ async fn main() -> Result<()> {
         let (url, player) = (url.clone(), player.clone());
         tokio::spawn(async move {
             let mut last = url();
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+            // Reading the interfaces costs microseconds; redraws happen only on change.
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
             loop {
                 tick.tick().await;
                 let now = url();
@@ -157,6 +195,7 @@ async fn main() -> Result<()> {
         songs_dir: args.songs.clone(),
         player,
         youtube,
+        wifi,
         url: url.clone(),
     });
     let listener = tokio::net::TcpListener::bind((args.bind.as_str(), args.port))

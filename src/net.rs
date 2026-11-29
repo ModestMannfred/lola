@@ -1,14 +1,28 @@
 //! The address people should open on their phones.
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::Mutex;
 
 /// Wi-Fi is the normal way people reach lola, so its address wins when it has one.
 const PREFERRED_INTERFACE: &str = "wlan0";
 
-/// The machine's LAN address: the Wi-Fi address if there is one, otherwise the source
-/// address the kernel would use to reach the internet (no packet is sent).
+/// Last Wi-Fi address seen, shown while Wi-Fi switches (e.g. hotspot ↔ home network)
+/// and briefly has no address.
+static LAST_WIFI: Mutex<Option<Ipv4Addr>> = Mutex::new(None);
+
+/// The address phones should use. With a Wi-Fi interface: its address, or the last one
+/// it had while it is between networks (never a wired address, which guests can't reach).
+/// Without Wi-Fi (e.g. a laptop): the source address the kernel would use to reach the
+/// internet (no packet is sent).
 pub fn local_ip() -> Option<IpAddr> {
-    interface_ipv4(PREFERRED_INTERFACE).map(IpAddr::V4).or_else(route_ip)
+    if !std::path::Path::new("/sys/class/net").join(PREFERRED_INTERFACE).exists() {
+        return route_ip();
+    }
+    let mut last = LAST_WIFI.lock().unwrap();
+    if let Some(ip) = interface_ipv4(PREFERRED_INTERFACE) {
+        *last = Some(ip);
+    }
+    last.map(IpAddr::V4)
 }
 
 fn route_ip() -> Option<IpAddr> {
