@@ -27,10 +27,21 @@ jobs:
           unzip -q deno.zip -d bin
           bin/yt-dlp --version
           bin/deno --version | head -1
+      # Green: download works. Green with a warning: YouTube blocked GitHub's runner as a bot
+      # (inconclusive, says nothing about the Pi). Red: any other error, a real breakage.
       - name: Download the health-check video (same as lola's)
         run: |
+          set +e
           bin/yt-dlp --ignore-config --no-warnings --js-runtimes deno:bin/deno \
             -S "vcodec:h264,res:1080,acodec:m4a" --merge-output-format mp4 \
-            -o "out/%(id)s.%(ext)s" "https://www.youtube.com/watch?v=jNQXAC9IVRw"
-          ls -l out/
-          test -s out/jNQXAC9IVRw.mp4
+            -o "out/%(id)s.%(ext)s" "https://www.youtube.com/watch?v=jNQXAC9IVRw" 2>&1 | tee log.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" = 0 ] && [ -s out/jNQXAC9IVRw.mp4 ]; then
+            echo "YouTube download works with yt-dlp $(bin/yt-dlp --version)."
+          elif grep -qiE "not a bot|sign in to confirm" log.txt; then
+            echo "::warning title=Inconclusive::YouTube blocked the GitHub runner as a bot. This says nothing about lola; the Pi's boot check counts."
+          else
+            echo "::error title=YouTube download failed::$(grep -m1 '^ERROR' log.txt || tail -1 log.txt)"
+            exit 1
+          fi
