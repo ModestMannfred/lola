@@ -125,16 +125,20 @@ impl Library {
     }
 }
 
+/// Collects files below `dir`. Only an unreadable top directory is an error; unreadable
+/// subdirectories (e.g. ext4's root-only `lost+found`) and entries are skipped with a warning.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+        let Ok(entry) = entry else { continue };
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
+        if name.to_string_lossy().starts_with('.') || name == "lost+found" {
             continue;
         }
-        let ft = entry.file_type()?;
+        let Ok(ft) = entry.file_type() else { continue };
         if ft.is_dir() {
-            walk(&entry.path(), out)?;
+            if let Err(e) = walk(&entry.path(), out) {
+                tracing::warn!("skipping {}: {e}", entry.path().display());
+            }
         } else if ft.is_file() {
             out.push(entry.path());
         }
@@ -146,13 +150,28 @@ fn ext_lower(p: &Path) -> Option<String> {
     p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
 }
 
-/// Display title from a file stem: drops pikaraoke's `---<YouTube id>` suffix.
+/// Display title from a file stem: drops pikaraoke's `---<YouTube id>` suffix and a leading
+/// karaoke-disc code like `LEGBL001-03 - ` (disc and track number of a karaoke CD).
+/// File names are never changed; this is only what people see and search.
 pub fn title_from_stem(stem: &str) -> String {
     let title = match stem.rsplit_once("---") {
         Some((head, id)) if is_youtube_id(id) && !head.trim().is_empty() => head,
         _ => stem,
     };
-    title.trim().to_string()
+    let title = title.trim();
+    strip_disc_code(title).unwrap_or(title).to_string()
+}
+
+/// `LEGBL001-03 - Grease - Summer Nights` → `Grease - Summer Nights`. A code is 2–6 letters,
+/// digits, `-` or `_`, more digits, then ` - `; anything else is left alone.
+fn strip_disc_code(t: &str) -> Option<&str> {
+    let (code, rest) = t.split_once(" - ")?;
+    let letters = code.bytes().take_while(u8::is_ascii_alphabetic).count();
+    let tail = &code[letters..];
+    let (disc, track) = tail.split_once(['-', '_'])?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = rest.trim();
+    ((2..=6).contains(&letters) && digits(disc) && digits(track) && !rest.is_empty()).then_some(rest)
 }
 
 /// The `<id>` of a `Title---<id>` stem.
@@ -188,6 +207,15 @@ mod tests {
         // "---" followed by something that is not an 11-char id stays
         assert_eq!(title_from_stem("A---B"), "A---B");
         assert_eq!(title_from_stem("---bC4ER15Hj10"), "---bC4ER15Hj10");
+        // Karaoke-disc codes
+        assert_eq!(title_from_stem("LEGBL001-03 - Grease - Summer Nights"), "Grease - Summer Nights");
+        assert_eq!(title_from_stem("EKI11-07 - Gwen Stefani"), "Gwen Stefani");
+        assert_eq!(title_from_stem("SF123_04 - Abba - Waterloo"), "Abba - Waterloo");
+        // Not codes: left alone
+        assert_eq!(title_from_stem("UB40 - Red Red Wine"), "UB40 - Red Red Wine");
+        assert_eq!(title_from_stem("AC-DC - Thunderstruck"), "AC-DC - Thunderstruck");
+        assert_eq!(title_from_stem("A1 - Like A Rose"), "A1 - Like A Rose");
+        assert_eq!(title_from_stem("LEGBL001-03 - "), "LEGBL001-03 -");
     }
 
     #[test]
@@ -208,6 +236,11 @@ mod tests {
         }
         std::fs::create_dir(d.join("sub")).unwrap();
         std::fs::write(d.join("sub/Nested Song.webm"), b"x").unwrap();
+        // An unreadable folder (like ext4's lost+found) must not stop the scan.
+        std::fs::create_dir(d.join("locked")).unwrap();
+        std::fs::write(d.join("locked/Hidden.mp4"), b"x").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
 
         let lib = Library::scan(d).unwrap();
         let titles: Vec<_> = lib.search("", 100).iter().map(|s| s.title.as_str()).collect();
@@ -230,5 +263,7 @@ mod tests {
         assert!(lib.search("aha", 10).is_empty()); // words, not fuzzy
         assert_eq!(lib.search("a ha take", 10).len(), 1);
         assert_eq!(lib.search("ha", 10).len(), 2); // a-ha, rhapsody: substring match
+        // Unlock again, so the temporary directory can be removed.
+        std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }

@@ -55,9 +55,31 @@ if [ ! -x "$OPT/deno" ]; then
 else ok "$("$OPT/deno" --version | head -1)"; fi
 chown "$USER_NAME:$USER_NAME" "$OPT/yt-dlp" "$OPT/deno"
 
-step "songs directory $SONGS"
-if mountpoint -q "$SONGS"; then ok "$SONGS is a mount (USB stick)"
-elif [ -d "$SONGS" ]; then ok "$SONGS exists (plain directory; USB stick not set up)"
+step "songs: USB stick labelled lola-songs at $SONGS"
+# The stick is formatted once by hand (ext4, label lola-songs; see docs/songs-stick.md).
+# This step never formats. It mounts the stick by UUID with nofail, so the Pi boots without it.
+dev=$(blkid -L lola-songs 2>/dev/null || true)
+if [ -n "$dev" ]; then
+  uuid=$(blkid -s UUID -o value "$dev")
+  line="UUID=$uuid $SONGS ext4 defaults,noatime,nofail,x-systemd.device-timeout=10s 0 2"
+  if ! grep -qF "$line" /etc/fstab; then
+    sed -i "\|[[:space:]]$SONGS[[:space:]]|d" /etc/fstab   # replace an older entry for $SONGS
+    printf '%s\n' "$line" >> /etc/fstab
+    systemctl daemon-reload
+    changed "/etc/fstab: $SONGS on $dev (UUID $uuid)"
+  else ok "/etc/fstab entry for $dev"; fi
+  if ! mountpoint -q "$SONGS"; then
+    # Songs left in the plain directory on the SD card are kept aside, never deleted.
+    if [ -d "$SONGS" ] && [ -n "$(ls -A "$SONGS" 2>/dev/null)" ]; then
+      aside="$SONGS.on-sd-card.$(date +%Y%m%d-%H%M%S)"
+      mv "$SONGS" "$aside"; changed "moved the SD card's songs aside to $aside"
+    fi
+    install -d "$SONGS"
+    mount "$SONGS"; changed "mounted $SONGS"
+  else ok "$SONGS mounted"; fi
+  chown "$USER_NAME:$USER_NAME" "$SONGS"
+elif mountpoint -q "$SONGS"; then ok "$SONGS is a mount"
+elif [ -d "$SONGS" ]; then ok "$SONGS is a plain directory (no stick labelled lola-songs)"
 else install -d -o "$USER_NAME" -g "$USER_NAME" "$SONGS"; changed "created $SONGS"; fi
 
 step "NetworkManager permissions for lola (polkit)"

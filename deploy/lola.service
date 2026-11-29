@@ -2,8 +2,10 @@
 Description=lola karaoke machine
 Documentation=https://github.com/ModestMannfred/lola
 # No network-online wait: lola's Wi-Fi watchdog handles a missing network (hotspot).
-After=NetworkManager.service sound.target
-Wants=NetworkManager.service
+# Wait for the songs stick if it is there (nofail mounts are not waited for otherwise);
+# without the stick, lola starts after the 10 s device timeout with an empty library.
+After=NetworkManager.service sound.target srv-songs.mount
+Wants=NetworkManager.service srv-songs.mount
 
 [Service]
 User=pi
