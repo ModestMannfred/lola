@@ -12,11 +12,22 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-struct Lola(Child);
+/// A running lola and the file its log goes to. If the test fails, the log is printed (so CI
+/// shows why, not just that it timed out).
+struct Lola(Child, std::path::PathBuf);
+
+/// lola's stdout (its log) into `<dir>/lola.log`.
+fn log_to(dir: &tempfile::TempDir) -> Stdio {
+    Stdio::from(std::fs::File::create(dir.path().join("lola.log")).expect("create lola.log"))
+}
 
 impl Drop for Lola {
     /// SIGTERM, so lola shuts down cleanly and stops its mpv; SIGKILL after 5 s.
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(&self.1).unwrap_or_default();
+            eprintln!("---- lola's log ----\n{log}---- end of lola's log ----");
+        }
         let pid = self.0.id().to_string();
         let _ = Command::new("kill").args(["-TERM", &pid]).status();
         let start = Instant::now();
@@ -49,9 +60,10 @@ fn queue_plays_and_skips() {
             .args(["--mpv-socket", sock.to_str().unwrap()])
             .arg("--mpv-output=--vo=null --ao=null")
             .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
-            .stdout(Stdio::null())
+            .stdout(log_to(&dir))
             .spawn()
             .expect("start lola"),
+        dir.path().join("lola.log"),
     );
 
     let state = wait_for("lola web UI and mpv", || {
@@ -143,9 +155,10 @@ fn youtube_download_is_queued() {
             .args(["--ytdlp", ytdlp.to_str().unwrap(), "--deno", deno.to_str().unwrap()])
             .arg("--mpv-output=--vo=null --ao=null")
             .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
-            .stdout(Stdio::null())
+            .stdout(log_to(&dir))
             .spawn()
             .expect("start lola"),
+        dir.path().join("lola.log"),
     );
 
     let state = wait_for("health check OK", || {
@@ -231,9 +244,10 @@ fn guests_cannot_sabotage() {
             .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
             .args(["--state-dir", state.to_str().unwrap(), "--localhost-admin", "false"])
             .arg("--mpv-output=--vo=null --ao=null")
-            .stdout(Stdio::null())
+            .stdout(log_to(&dir))
             .spawn()
             .expect("start lola"),
+        dir.path().join("lola.log"),
     );
     wait_for("lola up", || http(port, "GET", "/api/state", None).ok());
 
@@ -302,9 +316,10 @@ fn finished_song_gets_a_score() {
             .args(["--port", &port.to_string(), "--mpv-socket", sock.to_str().unwrap()])
             .args(["--state-dir", dir.path().join("state").to_str().unwrap()])
             .arg("--mpv-output=--vo=null --ao=null")
-            .stdout(Stdio::null())
+            .stdout(log_to(&dir))
             .spawn()
             .expect("start lola"),
+        dir.path().join("lola.log"),
     );
     wait_for("lola up", || http(port, "GET", "/api/state", None).ok());
     for id in ["Short One.cdg", "Next One.cdg"] {
@@ -443,19 +458,18 @@ impl MpvSocket {
 
 // ---- generated test media -------------------------------------------------------
 
-/// Silent MPEG-1 Layer III, 128 kbit/s, 44.1 kHz mono: valid frames full of zeros.
+/// Silence as a real MP3 (encoded by ffmpeg/LAME, 8 kbit/s mono). Hand-made all-zero frames were
+/// accepted by some ffmpeg versions and not by others (CI), which broke playing to the end.
 fn silent_mp3(secs: u32) -> Vec<u8> {
-    let frames = secs * 44100 / 1152 + 1;
-    let mut out = Vec::new();
-    for _ in 0..frames {
-        let mut frame = vec![0u8; 417];
-        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC4]);
-        out.extend(frame);
+    match secs {
+        3 => include_bytes!("fixtures/silence-3s.mp3").to_vec(),
+        20 => include_bytes!("fixtures/silence-20s.mp3").to_vec(),
+        30 => include_bytes!("fixtures/silence-30s.mp3").to_vec(),
+        _ => panic!("no {secs} s silence fixture; add one to tests/fixtures"),
     }
-    out
 }
 
-/// CD+G: 300 packets/s of 24 bytes; a colour table, a screen clear and some tiles.
+/// CD+G: 300 packets/s of 24 bytes; a colour table, a screen clear, some tiles, and no-op padding.
 fn cdg(secs: u32) -> Vec<u8> {
     let packet = |instr: u8, data: &[u8]| {
         let mut p = vec![0u8; 24];
@@ -473,7 +487,10 @@ fn cdg(secs: u32) -> Vec<u8> {
                 let col = ((i / 300) % 50) as u8;
                 packet(6, &[0, 1 + (col % 3), 8, col, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F])
             }
-            _ => vec![0u8; 24],
+            // Padding carries the CD+G command byte with an empty instruction (ignored by the
+            // decoder), like real files. ffmpeg recognises CD+G by counting such packets; with
+            // all-zero padding a 3 s file had too few and CI's ffmpeg rejected it.
+            _ => packet(0, &[]),
         };
         out.extend(p);
     }

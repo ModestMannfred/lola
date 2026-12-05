@@ -33,7 +33,7 @@ impl Rng {
         Rng(seed)
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -42,7 +42,7 @@ impl Rng {
     }
 
     /// Uniform in (0, 1).
-    fn unit(&mut self) -> f64 {
+    pub fn unit(&mut self) -> f64 {
         ((self.next_u64() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 
@@ -138,10 +138,18 @@ pub fn is_tobi(singer: &str) -> bool {
 }
 
 /// Writes the built-in clips into `dir` (a scratch directory) and returns it.
+/// Each file is written under a temporary name and renamed into place (atomic), so another lola
+/// writing the same directory at the same time (e.g. parallel tests) never lets mpv see half a file.
 pub fn install_sounds(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
     for c in Cheer::ALL {
-        std::fs::write(dir.join(c.file_name()), c.bytes())?;
+        let target = dir.join(c.file_name());
+        if std::fs::read(&target).is_ok_and(|b| b == c.bytes()) {
+            continue;
+        }
+        let tmp = dir.join(format!(".{}.{}", c.file_name(), std::process::id()));
+        std::fs::write(&tmp, c.bytes())?;
+        std::fs::rename(&tmp, &target)?;
     }
     Ok(dir.to_path_buf())
 }
