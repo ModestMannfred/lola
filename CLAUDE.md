@@ -105,11 +105,17 @@ license permitting that is confirmed.
 - **Milestone 5 done:** `docs/milestone5.md`. `deploy/provision.sh pi@<pi> [binary]` sets up or
   updates the Pi (idempotent); lola runs as `lola.service` on **port 80** and starts at boot
   (QR code 40 s after power-on). Deploy new builds through the script, not by hand.
-  GitHub workflows: CI, release on tag, nightly YouTube check.
+  GitHub workflows: CI and release on tag (the nightly YouTube check was dropped, see below).
 - **Songs stick done:** `docs/songs-stick.md`; 3,187 songs (20 GB) on it, rescan 0.25 s,
   search ~3 ms. Cold-boot acceptance passed (5 of 5, owner's call). Open: the 2-hour check
   (needs the separate 5 V supply), first release tag, cleanup from `tools/song_audit.py`
-  (report in `local/`, never committed).
+  (report and the owner's cleanup list live on the stick in `/srv/songs/.cleanup/`, trash in
+  `/srv/songs/.trash/`; song data is never in the repo).
+- **Next (agreed 2026-11-29):** kamikaze karaoke mode and the popular-songs list, in one commit;
+  both need a persistent play history in the state directory. Open questions for the owner before
+  building: which kamikaze variant (random song for whoever taps, title hidden until it starts /
+  random song and random singer / fill an empty queue), and what counts as a play for the ranking
+  (sung to the end / queued / played at least a minute).
 - **Score after each song done** (`src/score.rs`, `assets/sounds/README.md`): our own generous
   distribution (mean ~81, floor 40, tested over 100,000 samples), drum roll with the number landing
   on its hit at 2.4 s, crowd reaction by score (golf 30–74 "meh", applause 75–89, cheering 90+),
@@ -167,8 +173,7 @@ license permitting that is confirmed.
 - `vcgencmd get_throttled` reads `0x0` after a 2-hour session.
 - Automated smoke test: queue a song over HTTP and confirm mpv reports playback
   advancing over its socket.
-- Nightly scheduled GitHub Actions job: download one fixed karaoke video with the latest
-  yt-dlp (no update anywhere, just a check), which flags a YouTube breakage before a party.
-  Caveat: YouTube often bot-blocks GitHub runner IPs, so a failure there can be a false
-  alarm; the Pi's boot-time check is the one that counts.
+- ~~Nightly GitHub Actions YouTube check~~: dropped 2026-12-05 by the owner. In its first week
+  YouTube bot-blocked GitHub's runners every single night (5 of 5 runs "inconclusive"), and the
+  schedule itself was unreliable. The Pi's boot-time check is the one that counts.
 - Audio/video sync and audio quality from the jack: judged by ear. There is no automated check.

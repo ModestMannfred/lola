@@ -56,8 +56,8 @@ The stopwatch time also covers the firmware and the display waking up before the
 - `release.yml`: on a tag `vX.Y.Z` (must match `Cargo.toml`): Pi build, `lola-aarch64.tar.gz`
   (binary, `deploy/`, README) plus SHA-256 as a GitHub release. Install: download to the laptop,
   unpack, `deploy/provision.sh pi@<pi> lola/lola`. No GitHub credential on the Pi.
-- `youtube-check.yml`: nightly (03:17 UTC) and by hand: latest yt-dlp + Deno download lola's
-  health video. Only a warning: YouTube often blocks GitHub's runners; the Pi's boot check counts.
+- ~~`youtube-check.yml`~~: nightly YouTube check, dropped 2026-12-05: always bot-blocked on
+  GitHub's runners (see `docs/acceptance.md`).
 
 ## Fixed along the way
 

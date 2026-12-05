@@ -47,8 +47,9 @@ Done: `tests/smoke.rs` (queue over HTTP, playback advancing on mpv's socket), ru
 
 ## 4. Nightly YouTube check
 
-Done: `.github/workflows/youtube-check.yml`. A bot block on GitHub's runner is reported as
-"inconclusive"; the Pi's boot check is the one that counts.
+Dropped 2026-12-05 (owner's decision): from 29 Nov to 4 Dec every scheduled run was bot-blocked by
+YouTube on GitHub's runner ("inconclusive"), and GitHub skipped or shifted several nights. It never
+gave information. The Pi's own check at every boot (idle screen: "YouTube OK / broken") remains.
 
 ## 5. Sync and sound from the jack
 
